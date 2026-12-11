@@ -1,0 +1,222 @@
+# CI for the pilot services: product-catalog (Go), ad (Java), cart (.NET), payment (Node).
+# Only services whose files changed run. Pull requests build, test and lint, and build the image.
+# A push to main also pushes the image to GHCR as ghcr.io/divijag/<service>:sha-<short commit>.
+
+name: ci
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  changes:
+    name: detect changed services
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+      any: ${{ steps.matrix.outputs.any }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Filter paths
+        id: filter
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        with:
+          filters: |
+            product-catalog:
+              - 'src/product-catalog/**'
+              - '.github/workflows/ci.yml'
+            ad:
+              - 'src/ad/**'
+              - 'pb/**'
+              - '.github/workflows/ci.yml'
+            cart:
+              - 'src/cart/**'
+              - 'pb/**'
+              - '.github/workflows/ci.yml'
+            payment:
+              - 'src/payment/**'
+              - 'pb/**'
+              - '.github/workflows/ci.yml'
+
+      # Per-service settings. cart and payment build from the repo root because their
+      # Dockerfiles copy ./pb; product-catalog and ad build from their own folder.
+      - name: Build matrix
+        id: matrix
+        env:
+          CHANGED: ${{ steps.filter.outputs.changes }}
+        run: |
+          matrix=$(jq -c --argjson changed "$CHANGED" '{include: [.[] | select(.service as $s | $changed | index($s))]}' <<'JSON'
+          [
+            {"service": "product-catalog", "lang": "go",     "dir": "src/product-catalog", "context": "src/product-catalog", "dockerfile": "src/product-catalog/Dockerfile"},
+            {"service": "ad",              "lang": "java",   "dir": "src/ad",              "context": "src/ad",              "dockerfile": "src/ad/Dockerfile"},
+            {"service": "cart",            "lang": "dotnet", "dir": "src/cart",            "context": ".",                   "dockerfile": "src/cart/src/Dockerfile"},
+            {"service": "payment",         "lang": "node",   "dir": "src/payment",         "context": ".",                   "dockerfile": "src/payment/Dockerfile"}
+          ]
+          JSON
+          )
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          if [ "$(jq '.include | length' <<<"$matrix")" -gt 0 ]; then
+            echo "any=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "any=false" >> "$GITHUB_OUTPUT"
+          fi
+          echo "Changed services: $CHANGED" >> "$GITHUB_STEP_SUMMARY"
+
+  test:
+    name: build, test, lint (${{ matrix.service }})
+    needs: changes
+    if: needs.changes.outputs.any == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.changes.outputs.matrix) }}
+    defaults:
+      run:
+        working-directory: ${{ matrix.dir }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Lint steps report findings but don't fail the job: the existing code already has
+      # findings, and the plan's blocking gates are secrets, fixable CRITICAL CVEs and tests.
+
+      # Go: product-catalog
+      - name: Set up Go
+        if: matrix.lang == 'go'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: src/product-catalog/go.mod
+          cache-dependency-path: src/product-catalog/go.sum
+      - name: Build (Go)
+        if: matrix.lang == 'go'
+        run: go build ./...
+      - name: Unit tests (Go)
+        if: matrix.lang == 'go'
+        run: go test ./...
+      - name: Lint (golangci-lint)
+        if: matrix.lang == 'go'
+        continue-on-error: true
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          version: v2.16.0
+          working-directory: src/product-catalog
+
+      # Java: ad
+      - name: Set up Java
+        if: matrix.lang == 'java'
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Set up Gradle
+        if: matrix.lang == 'java'
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+      - name: Build and unit tests (Gradle)
+        if: matrix.lang == 'java'
+        run: bash ./gradlew installDist test
+      - name: Lint (google-java-format)
+        if: matrix.lang == 'java'
+        continue-on-error: true
+        env:
+          GJF_VERSION: 1.37.0
+          GJF_SHA256: 834b2a0c38cb774953322a84b5ca3f2f40dd3156650b3cd44d3b744345962f7a
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/gjf.jar" \
+            "https://github.com/google/google-java-format/releases/download/v${GJF_VERSION}/google-java-format-${GJF_VERSION}-all-deps.jar"
+          echo "${GJF_SHA256}  $RUNNER_TEMP/gjf.jar" | sha256sum -c -
+          find src -name '*.java' -print0 | xargs -0 java -jar "$RUNNER_TEMP/gjf.jar" --dry-run --set-exit-if-changed
+
+      # .NET: cart
+      - name: Set up .NET
+        if: matrix.lang == 'dotnet'
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '8.0.x'
+      - name: Build (.NET)
+        if: matrix.lang == 'dotnet'
+        run: dotnet build cart.sln
+      - name: Unit tests (.NET)
+        if: matrix.lang == 'dotnet'
+        run: dotnet test cart.sln --no-build
+      - name: Lint (dotnet format)
+        if: matrix.lang == 'dotnet'
+        continue-on-error: true
+        run: dotnet format cart.sln --verify-no-changes --no-restore
+
+      # Node: payment
+      - name: Set up Node
+        if: matrix.lang == 'node'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: src/payment/package-lock.json
+      - name: Install (npm)
+        if: matrix.lang == 'node'
+        run: npm ci
+      - name: Unit tests (npm)
+        if: matrix.lang == 'node'
+        run: npm test --if-present
+      - name: Lint (syntax check)
+        if: matrix.lang == 'node'
+        continue-on-error: true
+        run: for f in *.js; do node --check "$f"; done
+
+  docker:
+    name: image (${{ matrix.service }})
+    needs: [changes, test]
+    if: needs.changes.outputs.any == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.changes.outputs.matrix) }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Image tag
+        id: tag
+        env:
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          SERVICE: ${{ matrix.service }}
+        run: echo "image=ghcr.io/divijag/${SERVICE}:sha-${SHA::7}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to GHCR
+        if: github.event_name == 'push'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build, and push on main
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          push: ${{ github.event_name == 'push' }}
+          tags: ${{ steps.tag.outputs.image }}
