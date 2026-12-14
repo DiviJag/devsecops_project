@@ -1,0 +1,20 @@
+# Base manifests for the 4 pilot services and the two things they need to start:
+# flagd (feature flags) and valkey (cart storage).
+# Names and ports match docker-compose.yml, so other services can be added the same way later.
+# Image tags are set by each overlay (see overlays/kind/kustomization.yaml).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: ecommerce
+    includeSelectors: false
+
+resources:
+  - serviceaccount.yaml
+  - flagd
+  - valkey
+  - product-catalog
+  - ad
+  - cart
+  - payment

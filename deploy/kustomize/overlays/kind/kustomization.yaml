@@ -1,0 +1,32 @@
+# Local kind cluster. Argo CD syncs this folder (see deploy/argocd/).
+# The promote workflow (.github/workflows/promote.yml) opens a PR that pins each image
+# to the digest CI pushed (build once, promote the same image). The tag is only a label.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: ecommerce
+resources:
+  - ../../base
+patches:
+  # GHCR packages are private: pods pull with the ghcr-pull secret.
+  # Create it by hand (see deploy/README.md); it is never stored in git.
+  - target:
+      kind: ServiceAccount
+      name: ecommerce
+    patch: |-
+      - op: add
+        path: /imagePullSecrets
+        value:
+          - name: ghcr-pull
+images:
+  - name: ghcr.io/divijag/ad
+    newTag: sha-b625789
+    digest: sha256:d1d71b771fef3db718c7916bd6b68919fd84f1a8fbec7bbecd376ca4826f5f20
+  - name: ghcr.io/divijag/cart
+    newTag: sha-b625789
+    digest: sha256:b25d455db53225dcccb6e571467eaffd5ad89941e1d7ad83a71883e6fce0fb0d
+  - name: ghcr.io/divijag/payment
+    newTag: sha-b625789
+    digest: sha256:2ef4c486d0e8ed4caef6466a7fd4c75f4eb56c66a0def0880e06c669dc14df8b
+  - name: ghcr.io/divijag/product-catalog
+    newTag: sha-b625789
+    digest: sha256:2533f824cbd16d7ce3a4a43b22dc5eece3952b03aa5a4d42bfa2a4bf38297193

@@ -1,0 +1,21 @@
+# Argo CD watches deploy/kustomize/overlays/kind on main and keeps the cluster in sync with it.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: ecommerce-kind
+  namespace: argocd
+spec:
+  project: ecommerce
+  source:
+    repoURL: https://github.com/DiviJag/devsecops_project.git
+    targetRevision: main
+    path: deploy/kustomize/overlays/kind
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: ecommerce
+  syncPolicy:
+    automated:
+      prune: true     # delete resources that were removed from git
+      selfHeal: true  # undo manual kubectl changes
+    syncOptions:
+      - CreateNamespace=true
