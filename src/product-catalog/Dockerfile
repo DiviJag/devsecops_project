@@ -1,4 +1,4 @@
-FROM golang:1.22-alpine AS builder
+FROM golang:1.25-alpine AS builder
 
 WORKDIR /usr/src/app/
 
@@ -20,7 +20,7 @@ RUN go build -o product-catalog .
 
 ####################################
 
-FROM alpine AS release
+FROM alpine:3.23 AS release
 
 WORKDIR /usr/src/app/
 

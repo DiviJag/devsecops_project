@@ -1,0 +1,24 @@
+# Installs the Trivy binary from its GitHub release, pinned by version and checked against
+# its sha256. Used instead of aquasecurity/trivy-action and setup-trivy: in March 2026 their
+# tags (and the v0.69.4 binary) were hijacked (GHSA-69fq-xp46-6x23), and a checked binary
+# leaves nothing mutable in the chain. Bump both values together; Dependabot can't.
+name: install trivy
+description: Download the pinned Trivy release binary, verify its sha256 and add it to PATH.
+runs:
+  using: composite
+  steps:
+    - name: Install Trivy
+      shell: bash
+      env:
+        TRIVY_VERSION: 0.77.0
+        TRIVY_SHA256: c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
+      run: |
+        tarball="trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+        dir="$RUNNER_TEMP/trivy-bin"
+        mkdir -p "$dir"
+        curl -fsSL -o "$dir/$tarball" \
+          "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/${tarball}"
+        echo "${TRIVY_SHA256}  $dir/$tarball" | sha256sum -c -
+        tar -xzf "$dir/$tarball" -C "$dir" trivy
+        echo "$dir" >> "$GITHUB_PATH"
+        "$dir/trivy" --version

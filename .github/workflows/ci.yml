@@ -1,6 +1,10 @@
 # CI for the pilot services: product-catalog (Go), ad (Java), cart (.NET), payment (Node).
 # Only services whose files changed run. Pull requests build, test and lint, and build the image.
 # A push to main also pushes the image to GHCR as ghcr.io/divijag/<service>:sha-<short commit>.
+# Every run also scans the full git history for secrets with gitleaks; a finding blocks the image job.
+# Each image is scanned with Trivy before it can be pushed: a CRITICAL CVE that has a fix fails the job.
+# Trivy also scans kubernetes/, deploy/ and terraform/ for misconfigurations; only CRITICAL ones in
+# terraform/ fail the job, the rest are listed in the job summary. Accepted findings: .trivyignore.yaml.
 
 name: ci
 
@@ -14,6 +18,11 @@ on:
 
 permissions:
   contents: read
+
+env:
+  # Trivy: no update check or usage data from CI.
+  TRIVY_SKIP_VERSION_CHECK: 'true'
+  TRIVY_DISABLE_TELEMETRY: 'true'
 
 jobs:
   changes:
@@ -75,6 +84,120 @@ jobs:
             echo "any=false" >> "$GITHUB_OUTPUT"
           fi
           echo "Changed services: $CHANGED" >> "$GITHUB_STEP_SUMMARY"
+
+  # Runs on every pull request and push, whatever changed. Scans the full git history,
+  # so a secret that was committed and later deleted is still caught. Any finding fails
+  # this job, and the image job waits for it, so nothing is built or pushed until it passes.
+  # Reviewed false positives go in .gitleaksignore (fingerprint per line).
+  secrets:
+    name: secret scan (gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The gitleaks binary, pinned by version and checked against its sha256, instead of
+      # gitleaks-action (that action needs a paid license for organization repos).
+      - name: Install gitleaks
+        env:
+          GITLEAKS_VERSION: 8.30.1
+          GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+        run: |
+          tarball="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$tarball" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${tarball}"
+          echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/$tarball" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$tarball" -C "$RUNNER_TEMP" gitleaks
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+
+      # Exit code 1 means leaks were found; anything else non-zero is a scanner error.
+      # Secret values are redacted in the log and the report.
+      - name: Scan git history
+        env:
+          REPORT: ${{ runner.temp }}/gitleaks.json
+        run: |
+          set +e
+          gitleaks git --redact --no-banner --report-format json --report-path "$REPORT" .
+          rc=$?
+          set -e
+          {
+            echo "## Secret scan (gitleaks)"
+            if [ "$rc" -eq 0 ]; then
+              echo "No secrets found in $(git rev-list --count HEAD) commits."
+            elif [ "$rc" -eq 1 ] && [ -s "$REPORT" ]; then
+              echo "**$(jq length "$REPORT") finding(s).** Rotate any real secret first, then remove it."
+              echo "If a finding is a false positive, add its fingerprint to \`.gitleaksignore\`."
+              echo
+              echo "| Rule | File | Line | Commit | Fingerprint |"
+              echo "|---|---|---|---|---|"
+              jq -r '.[] | "| \(.RuleID) | \(.File) | \(.StartLine) | \(.Commit[0:7]) | `\(.Fingerprint)` |"' "$REPORT"
+            else
+              echo "gitleaks failed with exit code $rc. See the job log."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+
+  # Misconfiguration scan of the deploy config. Runs on every pull request and push (it takes
+  # seconds). kubernetes/ holds today's manifests, deploy/ the Kustomize ones from Phase 3,
+  # terraform/ the AWS code from Phase 4; folders that don't exist yet are skipped.
+  # Only a CRITICAL finding in terraform/ fails the job. Kubernetes findings are listed only.
+  config:
+    name: config scan (trivy)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Trivy
+        uses: ./.github/actions/install-trivy
+
+      - name: Scan config (Trivy)
+        run: |
+          blocked=0
+          echo "## Config scan (Trivy)" >> "$GITHUB_STEP_SUMMARY"
+          for dir in kubernetes deploy terraform; do
+            if [ ! -d "$dir" ]; then
+              echo "- \`$dir/\`: not present, skipped" >> "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
+            report="$RUNNER_TEMP/trivy-config-$dir.json"
+            trivy config --severity MEDIUM,HIGH,CRITICAL --ignorefile .trivyignore.yaml \
+              --format json --output "$report" "$dir"
+            findings='[.Results[]? as $r | $r.Misconfigurations[]? | . + {Target: $r.Target}]'
+            total=$(jq "$findings | length" "$report")
+            critical=$(jq "$findings | map(select(.Severity == \"CRITICAL\")) | length" "$report")
+            {
+              echo
+              echo "### \`$dir/\`: $total findings ($critical CRITICAL)"
+              if [ "$total" -gt 0 ]; then
+                echo
+                echo "| Severity | Check | Title | Files |"
+                echo "|---|---|---|---|"
+                jq -r "$findings"' | group_by(.ID)
+                  | sort_by(({"CRITICAL":0,"HIGH":1,"MEDIUM":2}[.[0].Severity]), -length)
+                  | .[] | "| \(.[0].Severity) | \(.[0].ID) | \(.[0].Title) | \(map(.Target) | unique | length) |"' "$report"
+              fi
+            } | tee -a "$GITHUB_STEP_SUMMARY"
+            if [ "$dir" = terraform ] && [ "$critical" -gt 0 ]; then
+              blocked=1
+              echo "**Blocked: CRITICAL misconfiguration in \`terraform/\`.** Fix it, or add an inline \`trivy:ignore:<ID>\` comment with a reason." >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
+          exit "$blocked"
+
+      - name: Upload config scan reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: trivy-config
+          path: ${{ runner.temp }}/trivy-config-*.json
+          if-no-files-found: ignore
+          retention-days: 14
 
   test:
     name: build, test, lint (${{ matrix.service }})
@@ -180,7 +303,7 @@ jobs:
 
   docker:
     name: image (${{ matrix.service }})
-    needs: [changes, test]
+    needs: [changes, test, secrets]
     if: needs.changes.outputs.any == 'true'
     runs-on: ubuntu-latest
     permissions:
@@ -213,10 +336,88 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build, and push on main
+      # Build into the local Docker daemon first, so the image is scanned before anything is pushed.
+      - name: Build image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: ${{ matrix.context }}
           file: ${{ matrix.dockerfile }}
-          push: ${{ github.event_name == 'push' }}
+          load: true
+          push: false
           tags: ${{ steps.tag.outputs.image }}
+
+      - name: Install Trivy
+        uses: ./.github/actions/install-trivy
+
+      # One scan for HIGH and CRITICAL. The summary lists them all; the job fails only on a
+      # CRITICAL that has a fixed version (unfixed ones can't be acted on yet).
+      - name: Scan image (Trivy)
+        env:
+          IMAGE: ${{ steps.tag.outputs.image }}
+          SERVICE: ${{ matrix.service }}
+          REPORT: ${{ runner.temp }}/trivy-image.json
+        run: |
+          trivy image --severity HIGH,CRITICAL --ignorefile .trivyignore.yaml \
+            --format json --output "$REPORT" "$IMAGE"
+          vulns='[.Results[]? as $r | $r.Vulnerabilities[]? | . + {Target: $r.Target}]'
+          crit_fixable=$(jq "$vulns | map(select(.Severity == \"CRITICAL\" and (.FixedVersion // \"\") != \"\")) | length" "$REPORT")
+          {
+            echo "## Image scan (Trivy): ${SERVICE}"
+            echo "\`${IMAGE}\`"
+            echo
+            jq -r "$vulns"' | group_by(.Severity) | map("- \(.[0].Severity): \(length) (\(map(select((.FixedVersion // "") != "")) | length) with a fix)") | .[]' "$REPORT"
+            total=$(jq "$vulns | length" "$REPORT")
+            if [ "$total" -eq 0 ]; then
+              echo "No HIGH or CRITICAL vulnerabilities."
+            else
+              echo
+              echo "| Severity | ID | Package | Installed | Fixed in | Where |"
+              echo "|---|---|---|---|---|---|"
+              # CRITICAL first, fixable first; capped so the summary stays readable.
+          # The summary is also printed to the log (tee), since artifacts and summaries
+          # are not readable through the API on every client.
+              jq -r "$vulns"' | sort_by((if .Severity == "CRITICAL" then 0 else 1 end), (if (.FixedVersion // "") == "" then 1 else 0 end), .PkgName)
+                | .[:60][] | "| \(.Severity) | \(.VulnerabilityID) | \(.PkgName) | \(.InstalledVersion) | \(.FixedVersion // "") | \(.Target) |"' "$REPORT"
+              [ "$total" -gt 60 ] && echo "_First 60 of ${total} shown. Full report: the trivy-image-${SERVICE} artifact._"
+            fi
+            echo
+            if [ "$crit_fixable" -gt 0 ]; then
+              echo "**Blocked: ${crit_fixable} CRITICAL vulnerabilities have a fix.** Upgrade the package or base image, or add a dated entry to \`.trivyignore.yaml\`."
+            else
+              echo "Gate passed: no fixable CRITICAL vulnerabilities."
+            fi
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$crit_fixable" -eq 0 ]
+
+      - name: Upload image scan report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: trivy-image-${{ matrix.service }}
+          path: ${{ runner.temp }}/trivy-image.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+      # Build once, promote by digest: the pushed digest is the exact image that was scanned.
+      # The promote workflow reads the image-digest-<service> artifacts to pin the overlay.
+      - name: Push image (main only)
+        id: push
+        if: github.event_name == 'push'
+        env:
+          IMAGE: ${{ steps.tag.outputs.image }}
+        run: |
+          docker push "$IMAGE"
+          ref=$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE")
+          digest=${ref#*@}
+          echo "$digest" > "$RUNNER_TEMP/digest.txt"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "Pushed ${IMAGE}@${digest}" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload image digest
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-digest-${{ matrix.service }}
+          path: ${{ runner.temp }}/digest.txt
+          if-no-files-found: error
+          retention-days: 7
