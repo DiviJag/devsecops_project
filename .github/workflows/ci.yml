@@ -182,7 +182,7 @@ jobs:
                   | sort_by(({"CRITICAL":0,"HIGH":1,"MEDIUM":2}[.[0].Severity]), -length)
                   | .[] | "| \(.[0].Severity) | \(.[0].ID) | \(.[0].Title) | \(map(.Target) | unique | length) |"' "$report"
               fi
-            } >> "$GITHUB_STEP_SUMMARY"
+            } | tee -a "$GITHUB_STEP_SUMMARY"
             if [ "$dir" = terraform ] && [ "$critical" -gt 0 ]; then
               blocked=1
               echo "**Blocked: CRITICAL misconfiguration in \`terraform/\`.** Fix it, or add an inline \`trivy:ignore:<ID>\` comment with a reason." >> "$GITHUB_STEP_SUMMARY"
@@ -374,6 +374,8 @@ jobs:
               echo "| Severity | ID | Package | Installed | Fixed in | Where |"
               echo "|---|---|---|---|---|---|"
               # CRITICAL first, fixable first; capped so the summary stays readable.
+          # The summary is also printed to the log (tee), since artifacts and summaries
+          # are not readable through the API on every client.
               jq -r "$vulns"' | sort_by((if .Severity == "CRITICAL" then 0 else 1 end), (if (.FixedVersion // "") == "" then 1 else 0 end), .PkgName)
                 | .[:60][] | "| \(.Severity) | \(.VulnerabilityID) | \(.PkgName) | \(.InstalledVersion) | \(.FixedVersion // "") | \(.Target) |"' "$REPORT"
               [ "$total" -gt 60 ] && echo "_First 60 of ${total} shown. Full report: the trivy-image-${SERVICE} artifact._"
@@ -384,7 +386,7 @@ jobs:
             else
               echo "Gate passed: no fixable CRITICAL vulnerabilities."
             fi
-          } >> "$GITHUB_STEP_SUMMARY"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
           [ "$crit_fixable" -eq 0 ]
 
       - name: Upload image scan report
