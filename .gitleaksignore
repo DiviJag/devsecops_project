@@ -1,0 +1,8 @@
+# Gitleaks findings reviewed and accepted. One fingerprint per line: <commit>:<file>:<rule>:<line>.
+# Add a line here only after checking that the value is not a real secret.
+#
+# flagd-ui SECRET_KEY_BASE: the public default from the upstream demo's compose file.
+# It signs local dev sessions only. Move it to a Kubernetes Secret before any real deploy.
+1c8e8074a6c2e0f826d4a0539074d5e75ab76a32:docker-compose.yml:generic-api-key:660
+# grafana.ini secret_key: Grafana's documented default, commented out (line starts with ";").
+1c8e8074a6c2e0f826d4a0539074d5e75ab76a32:src/grafana/grafana.ini:generic-api-key:253
