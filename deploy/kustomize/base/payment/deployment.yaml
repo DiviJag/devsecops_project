@@ -66,11 +66,6 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
-            # npm writes its cache and logs under the user's home folder.
-            - name: npm-home
-              mountPath: /home/node
       volumes:
         - name: tmp
-          emptyDir: {}
-        - name: npm-home
           emptyDir: {}

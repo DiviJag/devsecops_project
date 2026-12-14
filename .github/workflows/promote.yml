@@ -5,6 +5,10 @@
 # A tag can be moved to other content later; a digest (sha256:...) can't, so Argo CD deploys
 # exactly the image that was scanned. Argo CD deploys it after you merge the PR.
 #
+# Planned, not implemented yet (user decision 2026-12-14): before promoting, CI will also
+# generate an SBOM for each pushed image (Syft) and sign the digest (Cosign keyless); this
+# workflow would then verify the signature before opening the PR. See the plan doc.
+#
 # One-time repo setting: Settings > Actions > General > Workflow permissions >
 # tick "Allow GitHub Actions to create and approve pull requests".
 # PRs opened with GITHUB_TOKEN don't trigger other workflows, so the PR shows no checks.

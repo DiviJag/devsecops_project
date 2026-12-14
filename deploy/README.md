@@ -18,6 +18,8 @@ How a change reaches the cluster (build once, promote the same image):
 2. The `promote` workflow opens a PR that pins `overlays/kind/kustomization.yaml` to that digest. Pods get `image: ghcr.io/divijag/<service>:sha-xxxxxxx@sha256:...`; the kubelet pulls by digest and the tag is only a label.
 3. You merge that PR. Argo CD sees the new commit (it checks every 3 minutes) and rolls out exactly the image that was scanned.
 
+Planned next, not built yet: CI will generate an SBOM (Syft) and sign each pushed digest (Cosign), and promotion will check the signature first.
+
 Why a digest: a tag can be pushed again to point at different content; a digest is a hash of the image itself, so it can't. The image is never rebuilt between scan and deploy.
 
 The other 16 services are not deployed yet, so there is no web UI. The 4 pilots are gRPC services; you check them with `kubectl`.
