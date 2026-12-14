@@ -1,0 +1,107 @@
+# Build once, promote the same image: opens a pull request that pins the kind overlay to the
+# exact image digests CI pushed. It runs when the "ci" workflow finishes successfully for a
+# push to main. The ci docker job builds, scans with Trivy, pushes, and uploads the pushed
+# digest as an "image-digest-<service>" artifact; only services with such an artifact change.
+# A tag can be moved to other content later; a digest (sha256:...) can't, so Argo CD deploys
+# exactly the image that was scanned. Argo CD deploys it after you merge the PR.
+#
+# One-time repo setting: Settings > Actions > General > Workflow permissions >
+# tick "Allow GitHub Actions to create and approve pull requests".
+# PRs opened with GITHUB_TOKEN don't trigger other workflows, so the PR shows no checks.
+
+name: promote
+
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: promote
+  cancel-in-progress: false
+
+jobs:
+  bump-tags:
+    name: open tag-bump PR
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read        # download the ci run's digest artifacts
+      contents: write      # push the promote branch
+      pull-requests: write # open the PR
+    env:
+      OVERLAY: deploy/kustomize/overlays/kind/kustomization.yaml
+      RUN_ID: ${{ github.event.workflow_run.id }}
+      HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Download image digests from the ci run
+        id: services
+        run: |
+          mkdir -p "$RUNNER_TEMP/digests"
+          # Fails when the run has no digest artifacts (nothing was pushed); that is not an error.
+          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" -p 'image-digest-*' -D "$RUNNER_TEMP/digests" || true
+          services=""
+          for d in "$RUNNER_TEMP"/digests/image-digest-*/; do
+            [ -d "$d" ] || continue
+            s=$(basename "$d"); s=${s#image-digest-}
+            case "$s" in product-catalog|ad|cart|payment) ;; *) continue ;; esac
+            digest=$(tr -d '[:space:]' < "$d/digest.txt")
+            if ! [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "::error::Bad digest for ${s}: ${digest}"; exit 1
+            fi
+            services="${services}${s} "
+          done
+          echo "services=${services}" >> "$GITHUB_OUTPUT"
+          echo "Services with new images: ${services:-none}" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Checkout main
+        if: steps.services.outputs.services != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+
+      - name: Update tags and open PR
+        if: steps.services.outputs.services != ''
+        env:
+          SERVICES: ${{ steps.services.outputs.services }}
+        run: |
+          tag="sha-${HEAD_SHA::7}"
+          branch="promote/kind-${tag}"
+          table=""
+          for s in $SERVICES; do
+            digest=$(tr -d '[:space:]' < "$RUNNER_TEMP/digests/image-digest-${s}/digest.txt")
+            # The tag is kept for people to read; the kubelet pulls by digest.
+            # yq (mikefarah) is preinstalled on GitHub's Ubuntu runners.
+            IMAGE="ghcr.io/divijag/${s}" TAG="$tag" DIGEST="$digest" \
+              yq -i '(.images[] | select(.name == strenv(IMAGE))) |= (.newTag = strenv(TAG) | .digest = strenv(DIGEST))' "$OVERLAY"
+            table="${table}| ${s} | \`${tag}\` | \`${digest}\` |
+          "
+          done
+          if git diff --quiet; then
+            echo "Overlay already pins these digests; nothing to do." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
+            echo "Branch ${branch} already exists; skipping." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git commit -am "deploy(kind): promote ${SERVICES% } (${tag})"
+          git push origin "$branch"
+          gh pr create --base main --head "$branch" \
+            --title "deploy(kind): promote ${SERVICES% } (${tag})" \
+            --body "Images built by CI run ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID} for commit ${HEAD_SHA}.
+
+          | Service | Tag | Digest |
+          |---|---|---|
+          ${table}
+          These are the digests CI pushed after the Trivy scan passed. Merge this PR and Argo CD
+          deploys exactly these images to the kind cluster."
+          echo "Opened PR for ${SERVICES% } -> ${tag}" >> "$GITHUB_STEP_SUMMARY"

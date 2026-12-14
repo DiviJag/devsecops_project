@@ -1,0 +1,17 @@
+# Argo CD project that limits the app to this repo and the ecommerce namespace,
+# and blocks cluster-wide resources (no ClusterRoles, CRDs, etc.).
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: ecommerce
+  namespace: argocd
+spec:
+  description: E-commerce pilot services
+  sourceRepos:
+    - https://github.com/DiviJag/devsecops_project.git
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: ecommerce
+  clusterResourceWhitelist:
+    - group: ""
+      kind: Namespace

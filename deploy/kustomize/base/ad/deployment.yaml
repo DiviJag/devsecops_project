@@ -1,0 +1,72 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ad
+  labels:
+    app.kubernetes.io/name: ad
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: ad
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: ad
+    spec:
+      serviceAccountName: ecommerce
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: ad
+          # Tag comes from the overlay's images: list.
+          image: ghcr.io/divijag/ad
+          ports:
+            - name: grpc
+              containerPort: 9555
+          env:
+            - name: AD_PORT
+              value: "9555"
+            - name: FLAGD_HOST
+              value: flagd
+            - name: FLAGD_PORT
+              value: "8013"
+            - name: OTEL_SERVICE_NAME
+              value: ad
+            - name: OTEL_RESOURCE_ATTRIBUTES
+              value: service.namespace=ecommerce
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: http://otel-collector:4318
+            - name: OTEL_LOGS_EXPORTER
+              value: otlp
+          resources:
+            requests:
+              cpu: 20m
+              memory: 256Mi
+            limits:
+              memory: 400Mi
+          readinessProbe:
+            grpc:
+              port: 9555
+            periodSeconds: 10
+          livenessProbe:
+            grpc:
+              port: 9555
+            initialDelaySeconds: 30
+            periodSeconds: 20
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
