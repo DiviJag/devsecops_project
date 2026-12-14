@@ -39,6 +39,8 @@ dependencies {
     } else {
         implementation platform("io.opentelemetry:opentelemetry-bom:${opentelemetryVersion}")
         implementation platform("io.opentelemetry.instrumentation:opentelemetry-instrumentation-bom:${opentelemetryInstrumentationVersion}")
+        // Lifts the netty that grpc-netty pulls in (4.1.100) past its CRITICAL and HIGH CVEs (Trivy).
+        implementation platform("io.netty:netty-bom:4.1.142.Final")
 
         implementation "com.google.api.grpc:proto-google-common-protos:2.41.0",
                 "javax.annotation:javax.annotation-api:1.3.2",
