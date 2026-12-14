@@ -19,14 +19,14 @@ patches:
           - name: ghcr-pull
 images:
   - name: ghcr.io/divijag/ad
-    newTag: sha-b625789
-    digest: sha256:d1d71b771fef3db718c7916bd6b68919fd84f1a8fbec7bbecd376ca4826f5f20
+    newTag: sha-9ddf6ea
+    digest: sha256:fdd9cf6cc82a0159d42df9aff9a13c6c4baeab0eb1d31c3a672da7c506a49492
   - name: ghcr.io/divijag/cart
-    newTag: sha-b625789
-    digest: sha256:b25d455db53225dcccb6e571467eaffd5ad89941e1d7ad83a71883e6fce0fb0d
+    newTag: sha-9ddf6ea
+    digest: sha256:745905533cad92f21f624ca2b1e2ad5aeea95ce0c6ae81cbf6019d112fc889fa
   - name: ghcr.io/divijag/payment
-    newTag: sha-b625789
-    digest: sha256:2ef4c486d0e8ed4caef6466a7fd4c75f4eb56c66a0def0880e06c669dc14df8b
+    newTag: sha-9ddf6ea
+    digest: sha256:49c8c79486ed2babae2d0ee60bf4f605d722d29605326f92f67cec5f34579515
   - name: ghcr.io/divijag/product-catalog
-    newTag: sha-b625789
-    digest: sha256:2533f824cbd16d7ce3a4a43b22dc5eece3952b03aa5a4d42bfa2a4bf38297193
+    newTag: sha-9ddf6ea
+    digest: sha256:80b6106a224b7f198b2bb8c548aa9bec15d7d9a7b85c471c1e1ade48af7574e5
