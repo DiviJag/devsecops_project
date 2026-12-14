@@ -1,6 +1,7 @@
 # CI for the pilot services: product-catalog (Go), ad (Java), cart (.NET), payment (Node).
 # Only services whose files changed run. Pull requests build, test and lint, and build the image.
 # A push to main also pushes the image to GHCR as ghcr.io/divijag/<service>:sha-<short commit>.
+# Every run also scans the full git history for secrets with gitleaks; a finding blocks the image job.
 
 name: ci
 
@@ -75,6 +76,61 @@ jobs:
             echo "any=false" >> "$GITHUB_OUTPUT"
           fi
           echo "Changed services: $CHANGED" >> "$GITHUB_STEP_SUMMARY"
+
+  # Runs on every pull request and push, whatever changed. Scans the full git history,
+  # so a secret that was committed and later deleted is still caught. Any finding fails
+  # this job, and the image job waits for it, so nothing is built or pushed until it passes.
+  # Reviewed false positives go in .gitleaksignore (fingerprint per line).
+  secrets:
+    name: secret scan (gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The gitleaks binary, pinned by version and checked against its sha256, instead of
+      # gitleaks-action (that action needs a paid license for organization repos).
+      - name: Install gitleaks
+        env:
+          GITLEAKS_VERSION: 8.30.1
+          GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+        run: |
+          tarball="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$tarball" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${tarball}"
+          echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/$tarball" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$tarball" -C "$RUNNER_TEMP" gitleaks
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+
+      # Exit code 1 means leaks were found; anything else non-zero is a scanner error.
+      # Secret values are redacted in the log and the report.
+      - name: Scan git history
+        env:
+          REPORT: ${{ runner.temp }}/gitleaks.json
+        run: |
+          set +e
+          gitleaks git --redact --no-banner --report-format json --report-path "$REPORT" .
+          rc=$?
+          set -e
+          {
+            echo "## Secret scan (gitleaks)"
+            if [ "$rc" -eq 0 ]; then
+              echo "No secrets found in $(git rev-list --count HEAD) commits."
+            elif [ "$rc" -eq 1 ] && [ -s "$REPORT" ]; then
+              echo "**$(jq length "$REPORT") finding(s).** Rotate any real secret first, then remove it."
+              echo "If a finding is a false positive, add its fingerprint to \`.gitleaksignore\`."
+              echo
+              echo "| Rule | File | Line | Commit | Fingerprint |"
+              echo "|---|---|---|---|---|"
+              jq -r '.[] | "| \(.RuleID) | \(.File) | \(.StartLine) | \(.Commit[0:7]) | `\(.Fingerprint)` |"' "$REPORT"
+            else
+              echo "gitleaks failed with exit code $rc. See the job log."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
 
   test:
     name: build, test, lint (${{ matrix.service }})
@@ -180,7 +236,7 @@ jobs:
 
   docker:
     name: image (${{ matrix.service }})
-    needs: [changes, test]
+    needs: [changes, test, secrets]
     if: needs.changes.outputs.any == 'true'
     runs-on: ubuntu-latest
     permissions:
