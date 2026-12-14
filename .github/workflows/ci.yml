@@ -398,8 +398,26 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+      # Build once, promote by digest: the pushed digest is the exact image that was scanned.
+      # The promote workflow reads the image-digest-<service> artifacts to pin the overlay.
       - name: Push image (main only)
+        id: push
         if: github.event_name == 'push'
         env:
           IMAGE: ${{ steps.tag.outputs.image }}
-        run: docker push "$IMAGE"
+        run: |
+          docker push "$IMAGE"
+          ref=$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE")
+          digest=${ref#*@}
+          echo "$digest" > "$RUNNER_TEMP/digest.txt"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "Pushed ${IMAGE}@${digest}" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload image digest
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-digest-${{ matrix.service }}
+          path: ${{ runner.temp }}/digest.txt
+          if-no-files-found: error
+          retention-days: 7
