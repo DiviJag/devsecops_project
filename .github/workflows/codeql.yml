@@ -1,0 +1,85 @@
+# CodeQL (SAST) for the 4 pilot services: product-catalog (Go), ad (Java), cart (C#) and
+# payment (JavaScript). Runs on pull requests and pushes to main, and weekly so new queries
+# also reach code that hasn't changed. Results go to the repo's Security tab (Code scanning)
+# and show as annotations on pull requests. Findings don't fail this workflow; to block merges
+# on them, add a code scanning rule to a branch ruleset for main.
+# The repo is public, so code scanning is free; a private repo would need GitHub Code Security.
+
+name: codeql
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - main
+  schedule:
+    - cron: '23 4 * * 1' # Mondays 04:23 UTC
+
+permissions:
+  contents: read
+
+concurrency:
+  group: codeql-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  analyze:
+    name: codeql (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write # upload results to code scanning
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Java, C# and JavaScript are analyzed from source (build-mode none). Go needs a
+          # build, done by hand so only product-catalog is compiled.
+          - language: go
+            build-mode: manual
+            path: src/product-catalog
+          - language: java-kotlin
+            build-mode: none
+            path: src/ad
+          - language: csharp
+            build-mode: none
+            path: src/cart
+          - language: javascript-typescript
+            build-mode: none
+            path: src/payment
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        if: matrix.language == 'go'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: src/product-catalog/go.mod
+          cache-dependency-path: src/product-catalog/go.sum
+
+      # Only the pilot service's folder is analyzed for each language; the other upstream
+      # services aren't part of this pipeline yet.
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+          queries: security-extended
+          config: |
+            paths:
+              - ${{ matrix.path }}
+
+      - name: Build (Go)
+        if: matrix.build-mode == 'manual'
+        working-directory: src/product-catalog
+        run: go build ./...
+
+      - name: Analyze
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          category: /language:${{ matrix.language }}

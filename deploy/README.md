@@ -14,11 +14,17 @@ deploy/
 
 How a change reaches the cluster (build once, promote the same image):
 
-1. You merge a code change to `main`. The `ci` workflow builds the image once, scans it with Trivy, pushes that same image as `ghcr.io/divijag/<service>:sha-<7 chars>`, and records its digest (`sha256:...`).
-2. The `promote` workflow opens a PR that pins `overlays/kind/kustomization.yaml` to that digest. Pods get `image: ghcr.io/divijag/<service>:sha-xxxxxxx@sha256:...`; the kubelet pulls by digest and the tag is only a label.
-3. You merge that PR. Argo CD sees the new commit (it checks every 3 minutes) and rolls out exactly the image that was scanned.
+1. You merge a code change to `main`. The `ci` workflow builds the image once, scans it with Trivy, generates its SBOM with Syft, pushes that same image as `ghcr.io/divijag/<service>:sha-<7 chars>`, signs its digest (`sha256:...`) with Cosign keyless, and attaches the SBOM as a signed attestation.
+2. The `promote` workflow verifies the signature and the SBOM attestation (they must come from `ci.yml` on `main`), then opens a PR that pins `overlays/kind/kustomization.yaml` to that digest. Pods get `image: ghcr.io/divijag/<service>:sha-xxxxxxx@sha256:...`; the kubelet pulls by digest and the tag is only a label.
+3. You merge that PR. Argo CD sees the new commit (it checks every 3 minutes) and rolls out exactly the image that was scanned and signed.
 
-Planned next, not built yet: CI will generate an SBOM (Syft) and sign each pushed digest (Cosign), and promotion will check the signature first.
+To check an image yourself (needs [cosign](https://docs.sigstore.dev/cosign/system_config/installation/)):
+
+```powershell
+cosign verify ghcr.io/divijag/cart@sha256:<digest> `
+  --certificate-identity "https://github.com/DiviJag/devsecops_project/.github/workflows/ci.yml@refs/heads/main" `
+  --certificate-oidc-issuer "https://token.actions.githubusercontent.com"
+```
 
 Why a digest: a tag can be pushed again to point at different content; a digest is a hash of the image itself, so it can't. The image is never rebuilt between scan and deploy.
 

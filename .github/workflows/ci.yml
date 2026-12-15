@@ -5,6 +5,9 @@
 # Each image is scanned with Trivy before it can be pushed: a CRITICAL CVE that has a fix fails the job.
 # Trivy also scans kubernetes/, deploy/ and terraform/ for misconfigurations; only CRITICAL ones in
 # terraform/ fail the job, the rest are listed in the job summary. Accepted findings: .trivyignore.yaml.
+# Every image gets an SPDX SBOM from Syft (job artifact). On main, the pushed digest is signed with
+# Cosign keyless (GitHub OIDC) and the SBOM is attached to it as a signed attestation; the promote
+# workflow verifies both before it pins a digest. CodeQL runs separately in codeql.yml.
 
 name: ci
 
@@ -23,6 +26,7 @@ env:
   # Trivy: no update check or usage data from CI.
   TRIVY_SKIP_VERSION_CHECK: 'true'
   TRIVY_DISABLE_TELEMETRY: 'true'
+  SYFT_CHECK_FOR_APP_UPDATE: 'false'
 
 jobs:
   changes:
@@ -309,6 +313,7 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write # Cosign keyless signing (Fulcio certificate from the GitHub OIDC token)
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.changes.outputs.matrix) }}
@@ -398,6 +403,28 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+      # SBOM of the exact image that was scanned, on every run, so PRs can be reviewed too.
+      - name: Install Syft
+        uses: ./.github/actions/install-syft
+
+      - name: Generate SBOM (Syft)
+        env:
+          IMAGE: ${{ steps.tag.outputs.image }}
+          SERVICE: ${{ matrix.service }}
+          SBOM: ${{ runner.temp }}/sbom.spdx.json
+        run: |
+          syft scan "docker:${IMAGE}" --output "spdx-json=${SBOM}"
+          packages=$(jq '.packages | length' "$SBOM")
+          echo "SBOM for ${SERVICE}: ${packages} packages (SPDX JSON, artifact sbom-${SERVICE})" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload SBOM
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom-${{ matrix.service }}
+          path: ${{ runner.temp }}/sbom.spdx.json
+          if-no-files-found: error
+          retention-days: 30
+
       # Build once, promote by digest: the pushed digest is the exact image that was scanned.
       # The promote workflow reads the image-digest-<service> artifacts to pin the overlay.
       - name: Push image (main only)
@@ -413,6 +440,24 @@ jobs:
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
           echo "Pushed ${IMAGE}@${digest}" | tee -a "$GITHUB_STEP_SUMMARY"
 
+      # Keyless: no keys to store. Fulcio issues a short-lived certificate for this workflow's
+      # identity (ci.yml on refs/heads/main), and the signature is logged in Rekor. The digest is
+      # signed, never the tag, so the signature covers exactly the scanned bytes.
+      - name: Install Cosign
+        if: github.event_name == 'push'
+        uses: ./.github/actions/install-cosign
+
+      - name: Sign image and attest SBOM (Cosign)
+        if: github.event_name == 'push'
+        env:
+          REF: ghcr.io/divijag/${{ matrix.service }}@${{ steps.push.outputs.digest }}
+          SBOM: ${{ runner.temp }}/sbom.spdx.json
+        run: |
+          cosign sign --yes "$REF"
+          cosign attest --yes --type spdxjson --predicate "$SBOM" "$REF"
+          echo "Signed ${REF} and attached its SBOM as an spdxjson attestation" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # Uploaded last, so the promote workflow only ever sees digests that were signed.
       - name: Upload image digest
         if: github.event_name == 'push'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

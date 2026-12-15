@@ -5,9 +5,9 @@
 # A tag can be moved to other content later; a digest (sha256:...) can't, so Argo CD deploys
 # exactly the image that was scanned. Argo CD deploys it after you merge the PR.
 #
-# Planned, not implemented yet (user decision 2026-12-14): before promoting, CI will also
-# generate an SBOM for each pushed image (Syft) and sign the digest (Cosign keyless); this
-# workflow would then verify the signature before opening the PR. See the plan doc.
+# Supply chain check: before a digest is pinned, its Cosign signature and its SBOM attestation
+# must verify against the keyless identity of ci.yml on refs/heads/main. A digest that is
+# unsigned, or signed by any other workflow or branch, fails this workflow and is not promoted.
 #
 # One-time repo setting: Settings > Actions > General > Workflow permissions >
 # tick "Allow GitHub Actions to create and approve pull requests".
@@ -37,6 +37,7 @@ jobs:
       actions: read        # download the ci run's digest artifacts
       contents: write      # push the promote branch
       pull-requests: write # open the PR
+      packages: read       # read signatures and attestations from GHCR
     env:
       OVERLAY: deploy/kustomize/overlays/kind/kustomization.yaml
       RUN_ID: ${{ github.event.workflow_run.id }}
@@ -68,6 +69,34 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
+
+      - name: Log in to GHCR
+        if: steps.services.outputs.services != ''
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install Cosign
+        if: steps.services.outputs.services != ''
+        uses: ./.github/actions/install-cosign
+
+      - name: Verify signatures and SBOM attestations
+        if: steps.services.outputs.services != ''
+        env:
+          SERVICES: ${{ steps.services.outputs.services }}
+        run: |
+          identity="https://github.com/${GITHUB_REPOSITORY}/.github/workflows/ci.yml@refs/heads/main"
+          issuer="https://token.actions.githubusercontent.com"
+          for s in $SERVICES; do
+            digest=$(tr -d '[:space:]' < "$RUNNER_TEMP/digests/image-digest-${s}/digest.txt")
+            ref="ghcr.io/divijag/${s}@${digest}"
+            cosign verify --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" "$ref" >/dev/null
+            cosign verify-attestation --type spdxjson \
+              --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" "$ref" >/dev/null
+            echo "Verified signature and SBOM attestation: ${ref}" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
 
       - name: Update tags and open PR
         if: steps.services.outputs.services != ''
@@ -106,6 +135,7 @@ jobs:
           | Service | Tag | Digest |
           |---|---|---|
           ${table}
-          These are the digests CI pushed after the Trivy scan passed. Merge this PR and Argo CD
+          These are the digests CI pushed after the Trivy scan passed. Each one's Cosign signature
+          and SBOM attestation were verified against ci.yml on main. Merge this PR and Argo CD
           deploys exactly these images to the kind cluster."
           echo "Opened PR for ${SERVICES% } -> ${tag}" >> "$GITHUB_STEP_SUMMARY"

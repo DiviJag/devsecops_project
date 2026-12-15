@@ -1,0 +1,22 @@
+# Installs the Syft binary from its GitHub release, pinned by version and checked against its
+# sha256 (same approach as install-trivy: nothing mutable in the chain). Bump both together.
+name: install syft
+description: Download the pinned Syft release binary, verify its sha256 and add it to PATH.
+runs:
+  using: composite
+  steps:
+    - name: Install Syft
+      shell: bash
+      env:
+        SYFT_VERSION: 1.57.2
+        SYFT_SHA256: ad92bd3ec1b94a3df01d4d0aec199afa9c42b72e86da436ff5f837914d32706b
+      run: |
+        tarball="syft_${SYFT_VERSION}_linux_amd64.tar.gz"
+        dir="$RUNNER_TEMP/syft-bin"
+        mkdir -p "$dir"
+        curl -fsSL -o "$dir/$tarball" \
+          "https://github.com/anchore/syft/releases/download/v${SYFT_VERSION}/${tarball}"
+        echo "${SYFT_SHA256}  $dir/$tarball" | sha256sum -c -
+        tar -xzf "$dir/$tarball" -C "$dir" syft
+        echo "$dir" >> "$GITHUB_PATH"
+        "$dir/syft" version
