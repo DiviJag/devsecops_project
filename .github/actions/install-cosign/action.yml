@@ -1,0 +1,21 @@
+# Installs the Cosign binary from its GitHub release, pinned by version and checked against its
+# sha256 (same approach as install-trivy). Bump both together.
+name: install cosign
+description: Download the pinned Cosign release binary, verify its sha256 and add it to PATH.
+runs:
+  using: composite
+  steps:
+    - name: Install Cosign
+      shell: bash
+      env:
+        COSIGN_VERSION: 3.1.6
+        COSIGN_SHA256: 318a99ade4156a0c4113aa983b46c0a0830fa7896a096c63121ee47b610a94c6
+      run: |
+        dir="$RUNNER_TEMP/cosign-bin"
+        mkdir -p "$dir"
+        curl -fsSL -o "$dir/cosign" \
+          "https://github.com/sigstore/cosign/releases/download/v${COSIGN_VERSION}/cosign-linux-amd64"
+        echo "${COSIGN_SHA256}  $dir/cosign" | sha256sum -c -
+        chmod +x "$dir/cosign"
+        echo "$dir" >> "$GITHUB_PATH"
+        "$dir/cosign" version
