@@ -16,6 +16,9 @@ spec:
     spec:
       serviceAccountName: ecommerce
       automountServiceAccountToken: false
+      # No <SERVICE>_PORT=tcp://... env vars from Services. flagd reads FLAGD_PORT as its port,
+      # and the flagd Service would set it to tcp://<ip>:8013, so flagd picked a random port.
+      enableServiceLinks: false
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
@@ -27,6 +30,8 @@ spec:
           image: ghcr.io/open-feature/flagd:v0.12.9
           args:
             - start
+            - --port
+            - "8013"
             - --uri
             - file:/etc/flagd/demo.flagd.json
           ports:
@@ -34,6 +39,8 @@ spec:
               containerPort: 8013
             - name: ofrep
               containerPort: 8016
+            - name: health
+              containerPort: 8014
           env:
             - name: GOMEMLIMIT
               value: 60MiB
@@ -43,13 +50,16 @@ spec:
               memory: 32Mi
             limits:
               memory: 75Mi
+          # flagd serves /healthz and /readyz on its metrics port.
           readinessProbe:
-            tcpSocket:
-              port: grpc
+            httpGet:
+              path: /readyz
+              port: health
             periodSeconds: 10
           livenessProbe:
-            tcpSocket:
-              port: grpc
+            httpGet:
+              path: /healthz
+              port: health
             initialDelaySeconds: 10
             periodSeconds: 20
           securityContext:
