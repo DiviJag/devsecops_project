@@ -17,6 +17,9 @@ spec:
     spec:
       serviceAccountName: ecommerce
       automountServiceAccountToken: false
+      # No <SERVICE>_PORT=tcp://... env vars from Services. flagd reads FLAGD_PORT as its port,
+      # and the flagd Service would set it to tcp://<ip>:8013, so flagd picked a random port.
+      enableServiceLinks: false
       securityContext:
         runAsNonRoot: true
         runAsUser: 999
