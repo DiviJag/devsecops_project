@@ -1,0 +1,12 @@
+# Local Terraform working files and state. Commit .terraform.lock.hcl (pins provider hashes).
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log
+crash.*.log
+# Real values (your IP, account-specific names). Commit only the *.example files.
+*.tfvars
+!*.tfvars.example
+backend.hcl
+!backend.hcl.example

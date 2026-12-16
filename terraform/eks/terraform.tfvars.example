@@ -1,0 +1,7 @@
+# Copy to terraform.tfvars (git-ignored).
+# Your public IP, from https://checkip.amazonaws.com, with /32 on the end.
+admin_cidrs = ["203.0.113.7/32"]
+
+# Optional overrides:
+# node_desired_size   = 2
+# node_instance_types = ["t3.large", "t3a.large", "m5.large", "m5a.large"]
