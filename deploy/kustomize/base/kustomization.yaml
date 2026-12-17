@@ -1,7 +1,9 @@
-# Base manifests for the 4 pilot services and the two things they need to start:
-# flagd (feature flags) and valkey (cart storage).
+# Base manifests for the 4 pilot services, the two things they need to start (flagd for
+# feature flags, valkey for cart storage), and the storefront: the 9 upstream services the web
+# shop needs (the services in docker-compose.minimal.yml, minus telemetry and load-generator).
 # Names and ports match docker-compose.yml, so other services can be added the same way later.
-# Image tags are set by each overlay (see overlays/kind/kustomization.yaml).
+# Pilot image tags are set by each overlay (see overlays/kind/kustomization.yaml); storefront
+# images are upstream 2.1.3 releases pinned by digest in their own deployment.yaml.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 
@@ -18,3 +20,13 @@ resources:
   - ad
   - cart
   - payment
+  # storefront (upstream ghcr.io/open-telemetry/demo:2.1.3 images)
+  - checkout
+  - currency
+  - email
+  - quote
+  - recommendation
+  - shipping
+  - image-provider
+  - frontend
+  - frontend-proxy

@@ -1,0 +1,66 @@
+# Calculates the shipping cost (PHP). Called by shipping.
+# Upstream image (not built by this repo's CI), pinned to the 2.1.3 tag and its digest.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: quote
+  labels:
+    app.kubernetes.io/name: quote
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: quote
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: quote
+    spec:
+      serviceAccountName: ecommerce
+      automountServiceAccountToken: false
+      # No <SERVICE>_PORT=tcp://... env vars from Services (they clash with FRONTEND_PORT etc.).
+      enableServiceLinks: false
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: quote
+          image: ghcr.io/open-telemetry/demo:2.1.3-quote@sha256:f44773a546d3e5afe36fd192684c40774e8a5de7ad047a862662f7b463a96895
+          ports:
+            - name: http
+              containerPort: 8090
+          env:
+            - name: QUOTE_PORT
+              value: "8090"
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: http://otel-collector:4318
+            - name: OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE
+              value: cumulative
+            - name: OTEL_PHP_AUTOLOAD_ENABLED
+              value: "true"
+            - name: OTEL_PHP_INTERNAL_METRICS_ENABLED
+              value: "true"
+            - name: OTEL_RESOURCE_ATTRIBUTES
+              value: service.namespace=ecommerce,service.version=2.1.3
+            - name: OTEL_SERVICE_NAME
+              value: quote
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 80Mi
+          # TCP probes: these upstream images don't all serve a gRPC or HTTP health endpoint.
+          readinessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 20
+          # Upstream images: some run as root or write config at start (envoy, nginx), so no
+          # runAsNonRoot or read-only root filesystem here, unlike the 4 pilot services.
+          securityContext:
+            allowPrivilegeEscalation: false

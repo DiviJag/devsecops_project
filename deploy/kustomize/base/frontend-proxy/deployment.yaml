@@ -1,0 +1,98 @@
+# Envoy in front of the shop: / goes to frontend, /images/ to image-provider, /flagservice/ to flagd.
+# It is the only thing the Ingress (EKS) or port-forward (kind) talks to. Routes to tools that
+# aren't deployed (grafana, jaeger, load-generator, flagd-ui, otel-collector) just return 503.
+# Upstream image (not built by this repo's CI), pinned to the 2.1.3 tag and its digest.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: frontend-proxy
+  labels:
+    app.kubernetes.io/name: frontend-proxy
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: frontend-proxy
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: frontend-proxy
+    spec:
+      serviceAccountName: ecommerce
+      automountServiceAccountToken: false
+      # No <SERVICE>_PORT=tcp://... env vars from Services (they clash with FRONTEND_PORT etc.).
+      enableServiceLinks: false
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: frontend-proxy
+          image: ghcr.io/open-telemetry/demo:2.1.3-frontend-proxy@sha256:33064c977f5080f432ca619ea82614d61a3ac9d7659c7d7db9e77ce43737728e
+          ports:
+            - name: http
+              containerPort: 8080
+            - name: admin
+              containerPort: 10000
+          env:
+            - name: ENVOY_PORT
+              value: "8080"
+            - name: ENVOY_ADMIN_PORT
+              value: "10000"
+            - name: FRONTEND_HOST
+              value: frontend
+            - name: FRONTEND_PORT
+              value: "8080"
+            - name: IMAGE_PROVIDER_HOST
+              value: image-provider
+            - name: IMAGE_PROVIDER_PORT
+              value: "8081"
+            - name: FLAGD_HOST
+              value: flagd
+            - name: FLAGD_PORT
+              value: "8013"
+            - name: FLAGD_UI_HOST
+              value: flagd-ui
+            - name: FLAGD_UI_PORT
+              value: "4000"
+            - name: LOCUST_WEB_HOST
+              value: load-generator
+            - name: LOCUST_WEB_PORT
+              value: "8089"
+            - name: GRAFANA_HOST
+              value: grafana
+            - name: GRAFANA_PORT
+              value: "3000"
+            - name: JAEGER_HOST
+              value: jaeger
+            - name: JAEGER_UI_PORT
+              value: "16686"
+            - name: OTEL_COLLECTOR_HOST
+              value: otel-collector
+            - name: OTEL_COLLECTOR_PORT_GRPC
+              value: "4317"
+            - name: OTEL_COLLECTOR_PORT_HTTP
+              value: "4318"
+            - name: OTEL_RESOURCE_ATTRIBUTES
+              value: service.namespace=ecommerce,service.version=2.1.3
+            - name: OTEL_SERVICE_NAME
+              value: frontend-proxy
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 100Mi
+          # TCP probes: these upstream images don't all serve a gRPC or HTTP health endpoint.
+          readinessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 20
+          # Upstream images: some run as root or write config at start (envoy, nginx), so no
+          # runAsNonRoot or read-only root filesystem here, unlike the 4 pilot services.
+          securityContext:
+            allowPrivilegeEscalation: false
