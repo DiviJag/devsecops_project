@@ -1,0 +1,14 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: email
+  labels:
+    app.kubernetes.io/name: email
+spec:
+  selector:
+    app.kubernetes.io/name: email
+  ports:
+    - name: http
+      port: 6060
+      targetPort: http
+      appProtocol: http

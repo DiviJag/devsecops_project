@@ -1,0 +1,72 @@
+# Recommends products (Python). Calls product-catalog.
+# Upstream image (not built by this repo's CI), pinned to the 2.1.3 tag and its digest.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: recommendation
+  labels:
+    app.kubernetes.io/name: recommendation
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: recommendation
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: recommendation
+    spec:
+      serviceAccountName: ecommerce
+      automountServiceAccountToken: false
+      # No <SERVICE>_PORT=tcp://... env vars from Services (they clash with FRONTEND_PORT etc.).
+      enableServiceLinks: false
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: recommendation
+          image: ghcr.io/open-telemetry/demo:2.1.3-recommendation@sha256:6ec8ee18b8cddde60d59fe26d8bb5aa9e71b9b8cc40d2b0c896eaafdd6fecbe2
+          ports:
+            - name: grpc
+              containerPort: 9001
+          env:
+            - name: FLAGD_HOST
+              value: flagd
+            - name: FLAGD_PORT
+              value: "8013"
+            - name: RECOMMENDATION_PORT
+              value: "9001"
+            - name: PRODUCT_CATALOG_ADDR
+              value: product-catalog:3550
+            - name: OTEL_PYTHON_LOG_CORRELATION
+              value: "true"
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: http://otel-collector:4317
+            - name: OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE
+              value: cumulative
+            - name: OTEL_RESOURCE_ATTRIBUTES
+              value: service.namespace=ecommerce,service.version=2.1.3
+            - name: OTEL_SERVICE_NAME
+              value: recommendation
+            - name: PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION
+              value: python
+          resources:
+            requests:
+              cpu: 10m
+              memory: 48Mi
+            limits:
+              memory: 100Mi
+          # TCP probes: these upstream images don't all serve a gRPC or HTTP health endpoint.
+          readinessProbe:
+            tcpSocket:
+              port: grpc
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: grpc
+            initialDelaySeconds: 30
+            periodSeconds: 20
+          # Upstream images: some run as root or write config at start (envoy, nginx), so no
+          # runAsNonRoot or read-only root filesystem here, unlike the 4 pilot services.
+          securityContext:
+            allowPrivilegeEscalation: false

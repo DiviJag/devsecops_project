@@ -1,0 +1,68 @@
+# Sends (logs) the order confirmation email.
+# Upstream image (not built by this repo's CI), pinned to the 2.1.3 tag and its digest.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: email
+  labels:
+    app.kubernetes.io/name: email
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: email
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: email
+    spec:
+      serviceAccountName: ecommerce
+      automountServiceAccountToken: false
+      # No <SERVICE>_PORT=tcp://... env vars from Services (they clash with FRONTEND_PORT etc.).
+      enableServiceLinks: false
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: email
+          image: ghcr.io/open-telemetry/demo:2.1.3-email@sha256:5a62bbc4c7f34292c37b7b04b5a85bb74fc7a50c99b0429bea684602472c211d
+          ports:
+            - name: http
+              containerPort: 6060
+          env:
+            - name: APP_ENV
+              value: production
+            - name: EMAIL_PORT
+              value: "6060"
+            - name: FLAGD_HOST
+              value: flagd
+            - name: FLAGD_PORT
+              value: "8013"
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: http://otel-collector:4318
+            - name: OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE
+              value: cumulative
+            - name: OTEL_RESOURCE_ATTRIBUTES
+              value: service.namespace=ecommerce,service.version=2.1.3
+            - name: OTEL_SERVICE_NAME
+              value: email
+          resources:
+            requests:
+              cpu: 10m
+              memory: 64Mi
+            limits:
+              memory: 150Mi
+          # TCP probes: these upstream images don't all serve a gRPC or HTTP health endpoint.
+          readinessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 20
+          # Upstream images: some run as root or write config at start (envoy, nginx), so no
+          # runAsNonRoot or read-only root filesystem here, unlike the 4 pilot services.
+          securityContext:
+            allowPrivilegeEscalation: false

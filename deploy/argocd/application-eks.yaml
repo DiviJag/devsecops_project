@@ -1,0 +1,22 @@
+# Argo CD on the EKS cluster watches deploy/kustomize/overlays/eks on main.
+# Apply it together with project.yaml (see deploy/README.md, "Run on EKS").
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: ecommerce-eks
+  namespace: argocd
+spec:
+  project: ecommerce
+  source:
+    repoURL: https://github.com/DiviJag/devsecops_project.git
+    targetRevision: main
+    path: deploy/kustomize/overlays/eks
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: ecommerce
+  syncPolicy:
+    automated:
+      prune: true     # delete resources that were removed from git
+      selfHeal: true  # undo manual kubectl changes
+    syncOptions:
+      - CreateNamespace=true

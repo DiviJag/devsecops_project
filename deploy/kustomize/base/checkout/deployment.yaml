@@ -1,0 +1,80 @@
+# Places orders: calls cart, currency, email, payment, product-catalog and shipping.
+# Upstream image (not built by this repo's CI), pinned to the 2.1.3 tag and its digest.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: checkout
+  labels:
+    app.kubernetes.io/name: checkout
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: checkout
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: checkout
+    spec:
+      serviceAccountName: ecommerce
+      automountServiceAccountToken: false
+      # No <SERVICE>_PORT=tcp://... env vars from Services (they clash with FRONTEND_PORT etc.).
+      enableServiceLinks: false
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: checkout
+          image: ghcr.io/open-telemetry/demo:2.1.3-checkout@sha256:f000c1de37175546a22846714e1c11a19bc2997e8769bb7bffcab5c4c10c24b2
+          ports:
+            - name: grpc
+              containerPort: 5050
+          env:
+            - name: CHECKOUT_PORT
+              value: "5050"
+            - name: CART_ADDR
+              value: cart:7070
+            - name: CURRENCY_ADDR
+              value: currency:7001
+            - name: EMAIL_ADDR
+              value: http://email:6060
+            - name: FLAGD_HOST
+              value: flagd
+            - name: FLAGD_PORT
+              value: "8013"
+            - name: PAYMENT_ADDR
+              value: payment:50051
+            - name: PRODUCT_CATALOG_ADDR
+              value: product-catalog:3550
+            - name: SHIPPING_ADDR
+              value: http://shipping:50050
+            - name: GOMEMLIMIT
+              value: 48MiB
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: http://otel-collector:4317
+            - name: OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE
+              value: cumulative
+            - name: OTEL_RESOURCE_ATTRIBUTES
+              value: service.namespace=ecommerce,service.version=2.1.3
+            - name: OTEL_SERVICE_NAME
+              value: checkout
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 64Mi
+          # TCP probes: these upstream images don't all serve a gRPC or HTTP health endpoint.
+          readinessProbe:
+            tcpSocket:
+              port: grpc
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: grpc
+            initialDelaySeconds: 30
+            periodSeconds: 20
+          # Upstream images: some run as root or write config at start (envoy, nginx), so no
+          # runAsNonRoot or read-only root filesystem here, unlike the 4 pilot services.
+          securityContext:
+            allowPrivilegeEscalation: false

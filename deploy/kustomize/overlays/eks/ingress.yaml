@@ -1,0 +1,33 @@
+# Public URL for the shop. The AWS Load Balancer Controller (installed by terraform/eks) sees this
+# Ingress and creates an internet-facing Application Load Balancer that sends traffic straight to
+# the frontend-proxy pods (target-type ip). The ALB costs about $0.03/hour while it exists.
+#
+# Delete this Ingress (or the Argo CD app) BEFORE terraform destroy, and wait until the ALB is
+# gone, or the leftover ALB and its security groups block the VPC from being deleted.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: shop
+  labels:
+    app.kubernetes.io/name: shop
+  annotations:
+    alb.ingress.kubernetes.io/scheme: internet-facing
+    alb.ingress.kubernetes.io/target-type: ip
+    alb.ingress.kubernetes.io/listen-ports: '[{"HTTP": 80}]'
+    alb.ingress.kubernetes.io/healthcheck-path: /
+    alb.ingress.kubernetes.io/success-codes: 200-399
+    # Uncomment and set your IP to keep the shop private for the session:
+    # alb.ingress.kubernetes.io/inbound-cidrs: 203.0.113.7/32
+    alb.ingress.kubernetes.io/tags: Project=devsecops,Lifetime=destroy-same-day
+spec:
+  ingressClassName: alb
+  rules:
+    - http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: frontend-proxy
+                port:
+                  name: http

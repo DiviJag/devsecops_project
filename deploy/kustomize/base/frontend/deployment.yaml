@@ -1,0 +1,90 @@
+# The web shop (Next.js). Reached through frontend-proxy, not directly.
+# Upstream image (not built by this repo's CI), pinned to the 2.1.3 tag and its digest.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: frontend
+  labels:
+    app.kubernetes.io/name: frontend
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: frontend
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: frontend
+    spec:
+      serviceAccountName: ecommerce
+      automountServiceAccountToken: false
+      # No <SERVICE>_PORT=tcp://... env vars from Services (they clash with FRONTEND_PORT etc.).
+      enableServiceLinks: false
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: frontend
+          image: ghcr.io/open-telemetry/demo:2.1.3-frontend@sha256:eea527d9d8b04fd0ae7ebee6ca3bcc691d1b8771cd788b2373d29f636796883d
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: PORT
+              value: "8080"
+            - name: FRONTEND_ADDR
+              value: frontend:8080
+            - name: AD_ADDR
+              value: ad:9555
+            - name: CART_ADDR
+              value: cart:7070
+            - name: CHECKOUT_ADDR
+              value: checkout:5050
+            - name: CURRENCY_ADDR
+              value: currency:7001
+            - name: PRODUCT_CATALOG_ADDR
+              value: product-catalog:3550
+            - name: RECOMMENDATION_ADDR
+              value: recommendation:9001
+            - name: SHIPPING_ADDR
+              value: http://shipping:50050
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: http://otel-collector:4317
+            - name: OTEL_RESOURCE_ATTRIBUTES
+              value: service.namespace=ecommerce,service.version=2.1.3
+            - name: ENV_PLATFORM
+              value: local
+            - name: OTEL_SERVICE_NAME
+              value: frontend
+            - name: PUBLIC_OTEL_EXPORTER_OTLP_TRACES_ENDPOINT
+              value: /otlp-http/v1/traces
+            - name: OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE
+              value: cumulative
+            - name: WEB_OTEL_SERVICE_NAME
+              value: frontend-web
+            - name: OTEL_COLLECTOR_HOST
+              value: otel-collector
+            - name: FLAGD_HOST
+              value: flagd
+            - name: FLAGD_PORT
+              value: "8013"
+          resources:
+            requests:
+              cpu: 10m
+              memory: 128Mi
+            limits:
+              memory: 300Mi
+          # TCP probes: these upstream images don't all serve a gRPC or HTTP health endpoint.
+          readinessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 20
+          # Upstream images: some run as root or write config at start (envoy, nginx), so no
+          # runAsNonRoot or read-only root filesystem here, unlike the 4 pilot services.
+          securityContext:
+            allowPrivilegeEscalation: false

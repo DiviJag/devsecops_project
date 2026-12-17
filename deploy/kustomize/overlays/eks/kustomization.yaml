@@ -1,0 +1,8 @@
+# EKS cluster from terraform/eks. Argo CD syncs this folder (see deploy/argocd/application-eks.yaml).
+# It is the kind overlay plus an ALB Ingress, so both clusters run exactly the same image
+# digests: a promotion PR that bumps overlays/kind also updates EKS, with nothing to copy.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../kind
+  - ingress.yaml
