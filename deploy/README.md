@@ -146,6 +146,13 @@ $p = kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath="{.dat
 kubectl -n argocd port-forward svc/argocd-server 8080:443
 ```
 
+If you use Command Prompt (cmd) instead of PowerShell, get the password this way:
+
+```bat
+kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath="{.data.password}" > pw.b64
+certutil -decode pw.b64 pw.txt && type pw.txt && del pw.b64 pw.txt
+```
+
 Log in as `admin`. The `ecommerce-kind` app should be Synced and Healthy.
 
 ### 10. Let CI open tag-bump PRs
@@ -157,6 +164,27 @@ After that, every push to `main` that builds new images opens a PR titled `deplo
 ## Run on EKS (Phase 4)
 
 Create the cluster first with `terraform/eks` (see `terraform/README.md`); it also installs the AWS Load Balancer Controller. A cluster costs about $0.20 to $0.25 an hour, so do this on a day you can finish, and tear it down the same day.
+
+Tested on 2026-12-17: all 15 pods Running on EKS, the shop reachable through the ALB, and a test order placed.
+
+### How the EKS overlay works
+
+`overlays/eks` doesn't copy anything. It builds on `overlays/kind` and adds one file:
+
+```yaml
+# deploy/kustomize/overlays/eks/kustomization.yaml
+resources:
+  - ../kind         # namespace, GHCR pull secret, pinned image digests, base services
+  - ingress.yaml    # the only EKS-specific part
+```
+
+So both clusters always run the same digests: a promotion PR that bumps `overlays/kind` updates EKS too, with nothing to copy. `ingress.yaml` asks the AWS Load Balancer Controller for an internet-facing ALB (HTTP on port 80) that sends traffic straight to the `frontend-proxy` pods (`target-type: ip`). To keep the shop private, uncomment `alb.ingress.kubernetes.io/inbound-cidrs` and set your IP.
+
+To see what Argo CD will apply, build the overlay yourself:
+
+```powershell
+kubectl kustomize deploy/kustomize/overlays/eks
+```
 
 ### 1. Point kubectl at EKS
 
@@ -213,13 +241,34 @@ The ALB takes 2 to 3 minutes to appear, and its DNS name a minute or two more to
 kubectl -n ecommerce get ingress shop    # ADDRESS column = k8s-ecommerc-shop-....us-east-2.elb.amazonaws.com
 ```
 
-Browse to `http://<ADDRESS>`. If the Ingress has no ADDRESS after 5 minutes: `kubectl -n kube-system logs deploy/aws-load-balancer-controller`.
+Browse to `http://<ADDRESS>`, and type the `http://` yourself. The ALB only listens on HTTP, and Chrome tries `https://` first for an address with no scheme, which times out. If the Ingress has no ADDRESS after 5 minutes: `kubectl -n kube-system logs deploy/aws-load-balancer-controller`.
 
 The shop is open to the internet while it runs. To limit it to your IP, uncomment `inbound-cidrs` in `overlays/eks/ingress.yaml` before the session.
 
 The Argo CD UI works the same as on kind: kind step 9 (password, then port-forward).
 
-### 6. Tear down (same day)
+### 6. Try GitOps: change through Git, and self-heal
+
+Two experiments that show Git is the source of truth. The `ecommerce-eks` app watches `main` with automated sync and self-heal on.
+
+**Change through Git.** Edit `deploy/kustomize/base/frontend/deployment.yaml`, change `replicas: 1` to `replicas: 2`, then commit and push to `main` (or merge a PR, so CI runs first). In the Argo CD UI, click **Refresh** on `ecommerce-eks` (it polls about every 3 minutes; Refresh skips the wait). The app shows OutOfSync, syncs, and a second frontend pod appears:
+
+```powershell
+kubectl -n ecommerce get pods -l app.kubernetes.io/name=frontend
+```
+
+**Self-heal (drift correction).** Change the cluster directly, bypassing Git:
+
+```powershell
+kubectl -n ecommerce scale deploy/frontend --replicas=4
+kubectl -n ecommerce get pods -l app.kubernetes.io/name=frontend -w
+```
+
+Within seconds Argo CD sees that the cluster no longer matches Git and scales back to 2. That `-w` output, or the app's History in the UI, is the screenshot that shows it.
+
+**Afterwards**, set `replicas` back to 1 in Git. The base is shared, so a replica change in `base/` also reaches your kind cluster. To change only EKS, patch it in `overlays/eks/kustomization.yaml` instead.
+
+### 7. Tear down (same day)
 
 Delete the Argo CD app first so it can't recreate the Ingress, then the Ingress, so the controller removes the ALB while it still runs:
 
