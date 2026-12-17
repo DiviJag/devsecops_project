@@ -268,17 +268,68 @@ Within seconds Argo CD sees that the cluster no longer matches Git and scales ba
 
 **Afterwards**, set `replicas` back to 1 in Git. The base is shared, so a replica change in `base/` also reaches your kind cluster. To change only EKS, patch it in `overlays/eks/kustomization.yaml` instead.
 
-### 7. Tear down (same day)
+### 7. Tear down and verify (same day)
 
-Delete the Argo CD app first so it can't recreate the Ingress, then the Ingress, so the controller removes the ALB while it still runs:
+The cluster costs about $5 a day if you leave it, so finish with this. The order matters: the ALB is created by the AWS Load Balancer Controller from the `shop` Ingress, so the Ingress has to go while the controller still runs. If `terraform destroy` runs first, the ALB and its security groups are left behind and block the VPC from being deleted.
+
+**1. Remove the app and the Ingress.**
 
 ```powershell
 kubectl -n argocd delete application ecommerce-eks
 kubectl -n ecommerce delete ingress shop
+kubectl -n ecommerce get ingress            # "No resources found"
+```
+
+Deleting the Argo CD app only removes it from Argo CD: it has no cascade-delete finalizer, so everything it deployed, including the Ingress, keeps running. That's why the Ingress is deleted by hand. Delete the app first, or self-heal puts the Ingress back. Don't uninstall the controller or Argo CD yourself; `terraform destroy` does that after the ALB is gone.
+
+**2. Wait for the ALB to disappear** (1 to 2 minutes):
+
+```powershell
 aws elbv2 describe-load-balancers --region us-east-2 --query "LoadBalancers[].LoadBalancerName"   # repeat until []
+```
+
+**3. Destroy the stack.**
+
+```powershell
 cd terraform\eks
 terraform destroy
 ```
+
+- It should list about 60 or more resources to destroy. If it says **0 to destroy**, stop: this folder isn't connected to the S3 state (run `terraform init -backend-config=backend.hcl` first), and the cluster is still running.
+- If it prompts for `admin_cidrs`, `terraform.tfvars` is missing from this folder. Any valid value works for a destroy: type `["203.0.113.7/32"]` (with brackets and quotes), or press Ctrl+C, run `Copy-Item terraform.tfvars.example terraform.tfvars`, and destroy again.
+- It takes about 10 to 15 minutes and ends with `Destroy complete!`.
+
+**4. Verify in the AWS console.** Set the Region to **US East (Ohio) us-east-2** for everything except Billing.
+
+Should be gone (these cost money):
+
+| Where | What you should see |
+|---|---|
+| EKS > Clusters | No cluster |
+| EC2 > Instances | The 2 worker nodes `Terminated`, nothing `Running` |
+| EC2 > Load Balancers, EC2 > Target Groups | Both empty |
+| EC2 > Volumes | No `Available` (unattached) volumes |
+| EC2 > Elastic IPs | None (there's no NAT gateway, so there never were any) |
+| VPC > Your VPCs | Only the default VPC; no `k8s-...` security groups or leftover network interfaces |
+| KMS > Customer managed keys | The EKS key shows `Pending deletion`. That's normal: AWS deletes it after the 7-day waiting period |
+| CloudWatch > Log groups | No `/aws/eks/devsecops-eks/cluster` |
+
+Should still be there (from `terraform/bootstrap`, cents a month):
+
+- **S3:** the `devsecops-tfstate-...` bucket
+- **ECR:** the 4 `devsecops/<service>` repositories
+- **IAM:** the GitHub OIDC identity provider and the `devsecops-github-ecr-push` role
+
+The same check from the CLI:
+
+```powershell
+aws eks list-clusters --region us-east-2                                      # "clusters": []
+aws ec2 describe-instances --region us-east-2 --filters Name=instance-state-name,Values=running --query "Reservations[].Instances[].InstanceId"   # []
+aws ec2 describe-vpcs --region us-east-2 --filters Name=tag:Project,Values=devsecops --query "Vpcs[].VpcId"   # []
+aws ec2 describe-volumes --region us-east-2 --filters Name=status,Values=available --query "Volumes[].VolumeId"   # []
+```
+
+**5. The next day:** Billing > Cost Explorer should show EKS and EC2 charges stopping on the teardown day. Resource Groups > Tag Editor (all resource types, tag `Project` = `devsecops`) should list only the bootstrap items.
 
 ## Daily use
 

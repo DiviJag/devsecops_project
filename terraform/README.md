@@ -58,17 +58,11 @@ kubectl get nodes
 
 The public API endpoint only accepts `admin_cidrs`. If your home IP changes, update `terraform.tfvars` and apply again.
 
-## 3. Tear down
+## 3. Tear down and verify
 
-Delete everything that created an AWS load balancer first, and wait for the ALB to disappear. Otherwise the leftover ALB and its security groups block the VPC from being deleted.
+Follow "Tear down and verify" in [`deploy/README.md`](../deploy/README.md) (Run on EKS, step 7). In short: delete the `ecommerce-eks` Argo CD app, then the `shop` Ingress, wait until the ALB is gone, run `terraform destroy` in `terraform\eks`, then check the console list there. Deleting the Ingress first matters: a leftover ALB and its security groups block the VPC from being destroyed.
 
-```powershell
-kubectl delete ingress --all -A        # or delete the Argo CD Application first
-aws elbv2 describe-load-balancers --region us-east-2 --profile default   # wait until it is gone
-terraform destroy
-```
-
-Then check the AWS Billing console the next day.
+If `terraform destroy` prompts for `admin_cidrs`, `terraform.tfvars` is missing; any valid value works for a destroy: type `["203.0.113.7/32"]` at the prompt, or copy `terraform.tfvars.example` to `terraform.tfvars` first. If it says **0 to destroy**, the folder isn't connected to the S3 state: stop and run `terraform init -backend-config=backend.hcl` first.
 
 ## Security scan
 
