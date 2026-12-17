@@ -14,6 +14,6 @@ output "configure_kubectl" {
   description = "Run this to point kubectl at the cluster."
   value = join(" ", compact([
     "aws eks update-kubeconfig --region ${var.region} --name ${module.eks.cluster_name}",
-    var.aws_profile == null ? "" : "--profile ${var.aws_profile}",
+    local.aws_profile == null ? "" : "--profile ${local.aws_profile}",
   ]))
 }

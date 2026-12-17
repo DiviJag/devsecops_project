@@ -8,10 +8,15 @@ output "state_bucket" {
 }
 
 output "github_ecr_push_role_arn" {
-  description = "Role for aws-actions/configure-aws-credentials (role-to-assume) in the workflow that copies images to ECR."
+  description = "Set as the repo variable AWS_ECR_ROLE_ARN for .github/workflows/ecr.yml."
   value       = aws_iam_role.github_ecr_push.arn
 }
 
 output "ecr_repository_urls" {
   value = { for k, r in aws_ecr_repository.service : k => r.repository_url }
+}
+
+output "github_tf_plan_role_arn" {
+  description = "Set as the repo variable AWS_TF_PLAN_ROLE_ARN for .github/workflows/terraform.yml."
+  value       = aws_iam_role.github_tf_plan.arn
 }

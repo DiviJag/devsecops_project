@@ -6,6 +6,7 @@
 #trivy:ignore:AWS-0040
 #trivy:ignore:AWS-0104
 module "eks" {
+  #checkov:skip=CKV_TF_1:Registry module pinned to an exact version; the registry has no commit-hash form
   source  = "terraform-aws-modules/eks/aws"
   version = "21.30.2"
 

@@ -1,6 +1,11 @@
+locals {
+  # "" means "use the environment's credentials" (CI); the provider wants null for that.
+  aws_profile = var.aws_profile == "" ? null : var.aws_profile
+}
+
 provider "aws" {
   region  = var.region
-  profile = var.aws_profile
+  profile = local.aws_profile
 
   default_tags {
     tags = {
@@ -24,7 +29,7 @@ provider "helm" {
       command     = "aws"
       args = concat(
         ["eks", "get-token", "--cluster-name", module.eks.cluster_name, "--region", var.region],
-        var.aws_profile == null ? [] : ["--profile", var.aws_profile],
+        local.aws_profile == null ? [] : ["--profile", local.aws_profile],
       )
     }
   }

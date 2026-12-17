@@ -2,6 +2,7 @@
 # signed and pushed to GHCR into these repos; nothing is rebuilt.
 
 resource "aws_ecr_repository" "service" {
+  #checkov:skip=CKV_AWS_136:AES256 (free) instead of a $1/month KMS key per repo; images are public-source and signed
   for_each = toset(var.ecr_repositories)
 
   name = "${var.project}/${each.key}"

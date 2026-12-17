@@ -10,7 +10,7 @@ variable "region" {
 }
 
 variable "aws_profile" {
-  description = "AWS CLI profile to use locally. Set to null in CI, where credentials come from OIDC."
+  description = "AWS CLI profile to use locally. In CI set TF_VAR_aws_profile to an empty string: credentials then come from the environment (GitHub OIDC)."
   type        = string
   default     = "default"
 }

@@ -6,6 +6,7 @@
 # and the leftover ALB and security groups block the VPC from being destroyed.
 
 module "alb_controller_pod_identity" {
+  #checkov:skip=CKV_TF_1:Registry module pinned to an exact version; the registry has no commit-hash form
   source  = "terraform-aws-modules/eks-pod-identity/aws"
   version = "2.12.0"
   count   = var.install_alb_controller ? 1 : 0

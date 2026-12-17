@@ -1,0 +1,194 @@
+# Terraform and infrastructure-as-code checks. Nothing here applies: terraform apply stays a
+# manual step on your PC (the EKS stack only lives for one day).
+#
+#   validate  fmt, init (no backend), validate and TFLint for terraform/bootstrap and terraform/eks
+#   plan      terraform plan of terraform/bootstrap with a read-only OIDC role; the plan goes to
+#             the job summary. Skipped until the two repo variables below are set.
+#   checkov   Checkov on terraform/, the rendered EKS overlay and .github/workflows/. Soft-fail for
+#             now: findings go to the Security tab (SARIF) and never block. Deliberate choices are
+#             skipped inline in the code with a reason (#checkov:skip=...).
+#
+# One-time setup for plan (repo Settings > Secrets and variables > Actions > Variables):
+#   AWS_TF_PLAN_ROLE_ARN = terraform output github_tf_plan_role_arn   (terraform/bootstrap)
+#   TF_STATE_BUCKET      = terraform output state_bucket
+# and move the bootstrap state to S3 first (terraform/README.md, "Move bootstrap state to S3").
+
+name: terraform
+
+on:
+  pull_request:
+    paths:
+      - terraform/**
+      - deploy/**
+      - .github/workflows/**
+      - .github/actions/**
+  push:
+    branches: [main]
+    paths:
+      - terraform/**
+      - deploy/**
+      - .github/workflows/**
+      - .github/actions/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: terraform-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  TERRAFORM_VERSION: 1.17.3
+  TFLINT_VERSION: v0.66.0
+
+jobs:
+  validate:
+    name: validate (${{ matrix.stack }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        stack: [bootstrap, eks]
+    defaults:
+      run:
+        working-directory: terraform/${{ matrix.stack }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+
+      - name: terraform fmt
+        run: terraform fmt -check -diff -recursive
+
+      - name: terraform init (no backend)
+        run: terraform init -backend=false -input=false
+
+      - name: terraform validate
+        run: terraform validate -no-color
+
+      - name: Set up TFLint
+        uses: terraform-linters/setup-tflint@6ffdbaa3be476b3431f7275c26966ef32ff60337 # v6.3.2
+        with:
+          tflint_version: ${{ env.TFLINT_VERSION }}
+
+      - name: TFLint
+        env:
+          GITHUB_TOKEN: ${{ github.token }} # plugin download from GitHub releases (rate limit)
+        run: |
+          tflint --init --config="$GITHUB_WORKSPACE/terraform/.tflint.hcl"
+          tflint --config="$GITHUB_WORKSPACE/terraform/.tflint.hcl" --format compact
+
+  plan:
+    name: plan (bootstrap)
+    needs: validate
+    if: vars.AWS_TF_PLAN_ROLE_ARN != '' && vars.TF_STATE_BUCKET != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # GitHub OIDC token for AWS
+    defaults:
+      run:
+        working-directory: terraform/bootstrap
+    env:
+      TF_VAR_aws_profile: "" # credentials come from OIDC, not a local profile
+      TF_IN_AUTOMATION: "true"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+
+      - name: Sign in to AWS (GitHub OIDC, read-only role)
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ vars.AWS_TF_PLAN_ROLE_ARN }}
+          role-session-name: tf-plan-${{ github.run_id }}
+          aws-region: us-east-2
+          mask-aws-account-id: true
+
+      - name: terraform init
+        env:
+          BUCKET: ${{ vars.TF_STATE_BUCKET }}
+        run: terraform init -input=false -backend-config="bucket=${BUCKET}"
+
+      # -lock=false: the role is read-only and can't write the S3 lock file. A plan never
+      # changes state, so this is safe.
+      - name: terraform plan
+        run: |
+          set +e
+          terraform plan -input=false -lock=false -no-color -detailed-exitcode -out=plan.tfplan > plan.txt 2>&1
+          rc=$?
+          set -e
+          cat plan.txt
+          case $rc in
+            0) result="No changes: AWS matches the code." ;;
+            2) result="Changes pending: apply them from your PC (terraform/README.md)." ;;
+            *) result="Plan failed." ;;
+          esac
+          {
+            echo "## terraform plan: bootstrap"
+            echo
+            echo "**${result}**"
+            echo
+            echo '```'
+            grep -E '^(Plan:|No changes|  # |Error)' plan.txt || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          [ "$rc" -ne 1 ]
+
+  checkov:
+    name: checkov (soft-fail)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write # upload SARIF to the Security tab
+    env:
+      # Pinned by digest (bridgecrew/checkov:3.4.15).
+      CHECKOV_IMAGE: bridgecrew/checkov:3.4.15@sha256:acd111fb24e3d81856817aa2fbd113f39f0d40fcc895fb7670e5421731a053bc
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Checkov reads plain YAML, so render what Argo CD actually applies: overlays/eks includes
+      # overlays/kind and the base, with namespace and pinned digests filled in.
+      - name: Render the EKS overlay
+        run: |
+          mkdir -p rendered
+          kubectl kustomize deploy/kustomize/overlays/eks > rendered/eks.yaml
+
+      - name: Checkov
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src "$CHECKOV_IMAGE" \
+            -d terraform -d .github/workflows -d rendered \
+            --framework terraform kubernetes github_actions \
+            --soft-fail --compact --quiet \
+            -o cli -o sarif --output-file-path console,checkov.sarif
+          echo "## Checkov (soft-fail)" >> "$GITHUB_STEP_SUMMARY"
+          # Findings skipped inline (#checkov:skip=ID:reason) come out as suppressed results. Drop
+          # them before upload: the reason lives next to the code, and GitHub would still annotate them.
+          jq '.runs[].results |= map(select(.suppressions | not))' checkov.sarif > checkov.tmp && mv checkov.tmp checkov.sarif
+          jq -r '[.runs[].results[]] | group_by(.ruleId) | sort_by(-length) | .[]
+                 | "- \(.[0].ruleId): \(length) finding(s)"' checkov.sarif >> "$GITHUB_STEP_SUMMARY" || true
+
+      - name: Upload SARIF to the Security tab
+        if: always()
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: checkov.sarif
+          category: checkov

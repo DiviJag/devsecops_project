@@ -1,8 +1,23 @@
 # EKS cluster from terraform/eks. Argo CD syncs this folder (see deploy/argocd/application-eks.yaml).
-# It is the kind overlay plus an ALB Ingress, so both clusters run exactly the same image
-# digests: a promotion PR that bumps overlays/kind also updates EKS, with nothing to copy.
+# It is the kind overlay plus two EKS-only changes:
+#   - an ALB Ingress (ingress.yaml) for a public URL
+#   - the 4 pilot images come from Amazon ECR instead of GHCR. Only the registry changes: the
+#     tag and digest still come from overlays/kind, so a merged promotion PR updates both
+#     clusters, and .github/workflows/ecr.yml copies that same digest to ECR. EKS nodes can read
+#     ECR through their node role, so no pull secret is needed for these.
+#   ACCOUNT_ID below is a placeholder: replace it with your 12-digit AWS account ID before the
+#   next EKS session (terraform -chdir=terraform/bootstrap output -raw account_id).
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
   - ../kind
   - ingress.yaml
+images:
+  - name: ghcr.io/divijag/ad
+    newName: ACCOUNT_ID.dkr.ecr.us-east-2.amazonaws.com/devsecops/ad
+  - name: ghcr.io/divijag/cart
+    newName: ACCOUNT_ID.dkr.ecr.us-east-2.amazonaws.com/devsecops/cart
+  - name: ghcr.io/divijag/payment
+    newName: ACCOUNT_ID.dkr.ecr.us-east-2.amazonaws.com/devsecops/payment
+  - name: ghcr.io/divijag/product-catalog
+    newName: ACCOUNT_ID.dkr.ecr.us-east-2.amazonaws.com/devsecops/product-catalog
