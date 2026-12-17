@@ -180,8 +180,10 @@ jobs:
             --soft-fail --compact --quiet \
             -o cli -o sarif --output-file-path console,checkov.sarif
           echo "## Checkov (soft-fail)" >> "$GITHUB_STEP_SUMMARY"
-          # Findings skipped inline (#checkov:skip) are in the SARIF as suppressed; not counted here.
-          jq -r '[.runs[].results[] | select(.suppressions | not)] | group_by(.ruleId) | sort_by(-length) | .[]
+          # Findings skipped inline (#checkov:skip=ID:reason) come out as suppressed results. Drop
+          # them before upload: the reason lives next to the code, and GitHub would still annotate them.
+          jq '.runs[].results |= map(select(.suppressions | not))' checkov.sarif > checkov.tmp && mv checkov.tmp checkov.sarif
+          jq -r '[.runs[].results[]] | group_by(.ruleId) | sort_by(-length) | .[]
                  | "- \(.[0].ruleId): \(length) finding(s)"' checkov.sarif >> "$GITHUB_STEP_SUMMARY" || true
 
       - name: Upload SARIF to the Security tab
