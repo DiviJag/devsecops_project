@@ -210,17 +210,13 @@ kubectl -n argocd rollout status deploy/argocd-server
 
 Argo CD stays private: its UI is only reachable through `kubectl port-forward`, never through the ALB.
 
-### 3. Give the cluster the GHCR pull secret
+### 3. Images come from ECR
 
-The pilot images in GHCR are private, so EKS needs the same `ghcr-pull` secret as kind (reuse the classic `read:packages` token from kind step 4):
+On EKS the 4 pilot images are pulled from Amazon ECR, not GHCR. `overlays/eks` only swaps the registry; tag and digest still come from `overlays/kind`. `.github/workflows/ecr.yml` copies each promoted digest from GHCR to ECR (with its Cosign signature and SBOM attestation) whenever a promotion PR is merged, signing in to AWS through GitHub OIDC. The nodes read ECR through their node role, so EKS needs no pull secret. The storefront images are public on GHCR.
 
-```powershell
-kubectl create namespace ecommerce
-kubectl -n ecommerce create secret docker-registry ghcr-pull `
-  --docker-server=ghcr.io `
-  --docker-username=DiviJag `
-  --docker-password=<package token>
-```
+Before the first session (and whenever the overlay pins digests that aren't in ECR yet), run the copy by hand: GitHub > Actions > **ecr** > Run workflow. It needs the repo variable `AWS_ECR_ROLE_ARN` (see `terraform/README.md`). Check the run summary: every pilot should say "copied" or "already there", with the signature verified.
+
+`overlays/eks/kustomization.yaml` contains your AWS account ID in the ECR registry name. An account ID is not a secret on its own, but it is public in this repo.
 
 The repo itself is public, so Argo CD doesn't need the repo token here. If you make the repo private again, create the `repo-devsecops-project` secret from kind step 5 too.
 
@@ -272,15 +268,14 @@ Within seconds Argo CD sees that the cluster no longer matches Git and scales ba
 
 The cluster costs about $5 a day if you leave it, so finish with this. The order matters: the ALB is created by the AWS Load Balancer Controller from the `shop` Ingress, so the Ingress has to go while the controller still runs. If `terraform destroy` runs first, the ALB and its security groups are left behind and block the VPC from being deleted.
 
-**1. Remove the app and the Ingress.**
+**1. Remove the app (and with it the Ingress).**
 
 ```powershell
-kubectl -n argocd delete application ecommerce-eks
-kubectl -n ecommerce delete ingress shop
-kubectl -n ecommerce get ingress            # "No resources found"
+kubectl -n argocd delete application ecommerce-eks   # waits until Argo CD has deleted the app's resources
+kubectl -n ecommerce get ingress                     # "No resources found"
 ```
 
-Deleting the Argo CD app only removes it from Argo CD: it has no cascade-delete finalizer, so everything it deployed, including the Ingress, keeps running. That's why the Ingress is deleted by hand. Delete the app first, or self-heal puts the Ingress back. Don't uninstall the controller or Argo CD yourself; `terraform destroy` does that after the ALB is gone.
+`application-eks.yaml` has the `resources-finalizer.argocd.argoproj.io` finalizer, so deleting the app also deletes everything it deployed, including the `shop` Ingress, and the controller then removes the ALB. If you created the app before this finalizer was added, apply `application-eks.yaml` again first, or the Ingress stays: then delete it yourself with `kubectl -n ecommerce delete ingress shop`. Don't uninstall the controller or Argo CD yourself; `terraform destroy` does that after the ALB is gone.
 
 **2. Wait for the ALB to disappear** (1 to 2 minutes):
 

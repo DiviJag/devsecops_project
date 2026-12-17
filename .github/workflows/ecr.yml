@@ -1,0 +1,148 @@
+# Copies the promoted images from GHCR to Amazon ECR, for the EKS cluster.
+#
+# Runs when a promotion PR changes the kind overlay on main (and by hand, to backfill). For each
+# pilot service it takes the digest pinned in deploy/kustomize/overlays/kind/kustomization.yaml,
+# so ECR always holds exactly what Argo CD deploys:
+#   1. verifies the Cosign signature and SBOM attestation (ci.yml on main), as promote.yml does
+#   2. signs in to AWS with GitHub OIDC: no access keys are stored anywhere. The role
+#      (terraform/bootstrap, devsecops-github-ecr-push) only trusts main of this repo and can
+#      only push to the 4 devsecops/<service> repositories
+#   3. copies the image by digest with "oras copy -r": same bytes, same digest, no rebuild, and
+#      the signature and SBOM attestation (OCI referrers) come along
+#   4. checks that ECR returns the same digest and that the signature verifies there too
+#
+# One-time setup: repo Settings > Secrets and variables > Actions > Variables >
+# AWS_ECR_ROLE_ARN = terraform output github_ecr_push_role_arn (in terraform/bootstrap).
+# Without it the workflow skips and says so.
+
+name: ecr
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - deploy/kustomize/overlays/kind/kustomization.yaml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ecr
+  cancel-in-progress: false
+
+jobs:
+  copy:
+    name: copy promoted images to ECR
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read  # pull the private GHCR images, signatures and attestations
+      id-token: write # GitHub OIDC token for AWS
+    env:
+      OVERLAY: deploy/kustomize/overlays/kind/kustomization.yaml
+      AWS_REGION: us-east-2
+      ECR_PREFIX: devsecops
+      ROLE_ARN: ${{ vars.AWS_ECR_ROLE_ARN }}
+    steps:
+      - name: Check setup
+        id: setup
+        run: |
+          if [ -z "$ROLE_ARN" ]; then
+            echo "Repo variable AWS_ECR_ROLE_ARN is not set; nothing copied. See the comment at the top of ecr.yml." | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout
+        if: steps.setup.outputs.ready == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read pinned images from the kind overlay
+        if: steps.setup.outputs.ready == 'true'
+        run: |
+          # yq (mikefarah) is preinstalled on GitHub's Ubuntu runners.
+          yq -r '.images[] | select(.name | test("^ghcr.io/divijag/")) | [.name, .newTag, .digest] | join(" ")' "$OVERLAY" \
+            > "$RUNNER_TEMP/images.txt"
+          while read -r name tag digest; do
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::Bad digest for ${name}: ${digest}"; exit 1; }
+            [[ "$tag" =~ ^sha-[0-9a-f]{7}$ ]] || { echo "::error::Bad tag for ${name}: ${tag}"; exit 1; }
+          done < "$RUNNER_TEMP/images.txt"
+          cat "$RUNNER_TEMP/images.txt"
+
+      - name: Log in to GHCR
+        if: steps.setup.outputs.ready == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install Cosign
+        if: steps.setup.outputs.ready == 'true'
+        uses: ./.github/actions/install-cosign
+
+      - name: Install ORAS
+        if: steps.setup.outputs.ready == 'true'
+        uses: ./.github/actions/install-oras
+
+      - name: Verify signatures and SBOM attestations (GHCR)
+        if: steps.setup.outputs.ready == 'true'
+        run: |
+          identity="https://github.com/${GITHUB_REPOSITORY}/.github/workflows/ci.yml@refs/heads/main"
+          issuer="https://token.actions.githubusercontent.com"
+          while read -r name tag digest; do
+            ref="${name}@${digest}"
+            cosign verify --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" "$ref" >/dev/null
+            cosign verify-attestation --type spdxjson \
+              --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" "$ref" >/dev/null
+            echo "Verified: ${ref}"
+          done < "$RUNNER_TEMP/images.txt"
+
+      - name: Sign in to AWS (GitHub OIDC)
+        if: steps.setup.outputs.ready == 'true'
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ env.ROLE_ARN }}
+          role-session-name: ecr-copy-${{ github.run_id }}
+          aws-region: ${{ env.AWS_REGION }}
+          mask-aws-account-id: true
+
+      - name: Copy images to ECR
+        if: steps.setup.outputs.ready == 'true'
+        run: |
+          account=$(aws sts get-caller-identity --query Account --output text)
+          registry="${account}.dkr.ecr.${AWS_REGION}.amazonaws.com"
+          aws ecr get-login-password --region "$AWS_REGION" | docker login --username AWS --password-stdin "$registry"
+          identity="https://github.com/${GITHUB_REPOSITORY}/.github/workflows/ci.yml@refs/heads/main"
+          issuer="https://token.actions.githubusercontent.com"
+          {
+            echo "## Images in ECR"
+            echo
+            echo "| Service | Tag | Digest | Result |"
+            echo "|---|---|---|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
+          while read -r name tag digest; do
+            service=${name#ghcr.io/divijag/}
+            repo="${ECR_PREFIX}/${service}"
+            dest="${registry}/${repo}"
+            # Tags are immutable in ECR, so a tag that is already there is skipped, not re-pushed;
+            # the resolve check below still proves it points at the expected digest.
+            if aws ecr describe-images --region "$AWS_REGION" --repository-name "$repo" \
+                 --image-ids imageTag="$tag" >/dev/null 2>&1; then
+              result="already there"
+            else
+              oras copy -r "${name}@${digest}" "${dest}:${tag}"
+              result="copied"
+            fi
+            got=$(oras resolve "${dest}:${tag}")
+            if [ "$got" != "$digest" ]; then
+              echo "::error::${dest}:${tag} resolves to ${got}, expected ${digest}"; exit 1
+            fi
+            # The signature travelled with the image: it verifies against the ECR copy too.
+            cosign verify --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" "${dest}@${digest}" >/dev/null
+            echo "| ${service} | \`${tag}\` | \`${digest}\` | ${result}, signature verified |" >> "$GITHUB_STEP_SUMMARY"
+          done < "$RUNNER_TEMP/images.txt"

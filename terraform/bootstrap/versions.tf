@@ -8,7 +8,4 @@ terraform {
       version = "~> 6.75"
     }
   }
-
-  # This stack creates the state bucket, so its own state stays local
-  # (terraform/bootstrap/terraform.tfstate, git-ignored). Keep a copy somewhere safe.
 }

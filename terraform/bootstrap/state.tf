@@ -6,6 +6,11 @@ locals {
 }
 
 resource "aws_s3_bucket" "state" {
+  # Accepted Checkov findings for a one-person state bucket (cost and scope, not oversight):
+  #checkov:skip=CKV_AWS_18:Access logging needs a second bucket; versioning plus CloudTrail cover who changed state
+  #checkov:skip=CKV_AWS_144:Cross-region replication is not possible: this AWS project can only create resources in us-east-2
+  #checkov:skip=CKV_AWS_145:SSE-S3 (AES256) instead of a $1/month KMS key; the bucket is private and TLS-only
+  #checkov:skip=CKV2_AWS_62:No consumer for S3 event notifications on a state bucket
   bucket = local.state_bucket
 
   # The state of every other stack lives here. Remove this block on purpose if you ever

@@ -5,6 +5,10 @@ kind: Application
 metadata:
   name: ecommerce-eks
   namespace: argocd
+  # Deleting the app also deletes everything it deployed (cascade), including the Ingress, so
+  # the AWS Load Balancer Controller removes the ALB. Teardown: deploy/README.md, Run on EKS.
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
 spec:
   project: ecommerce
   source:

@@ -4,6 +4,7 @@
 # cluster and from the ALB.
 
 data "aws_availability_zones" "available" {
+  #checkov:skip=CKV_AWS_394:Only the first 2 zones are used (slice below), so a new zone doesn't change the VPC
   state = "available"
 
   filter {
@@ -21,6 +22,7 @@ locals {
 # there is no NAT gateway. The ignore sits on the block because the finding is in the module.
 #trivy:ignore:AWS-0164
 module "vpc" {
+  #checkov:skip=CKV_TF_1:Registry module pinned to an exact version; the registry has no commit-hash form
   source  = "terraform-aws-modules/vpc/aws"
   version = "6.9.0"
 

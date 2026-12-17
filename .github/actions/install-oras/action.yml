@@ -1,0 +1,24 @@
+# Installs the ORAS CLI from its GitHub release, pinned by version and checked against its
+# sha256 (same approach as install-trivy). Used by ecr.yml to copy an image together with its
+# referrers (Cosign signature, SBOM attestation): Cosign 3 deprecated "cosign copy" in favour of
+# "oras copy -r". Bump both values together.
+name: install oras
+description: Download the pinned ORAS release, verify its sha256 and add it to PATH.
+runs:
+  using: composite
+  steps:
+    - name: Install ORAS
+      shell: bash
+      env:
+        ORAS_VERSION: 1.5.0
+        ORAS_SHA256: a3f9600ede822fa0eacc1160cb27243c1253f62cf2ddada7bebe203c551e6bb6
+      run: |
+        tarball="oras_${ORAS_VERSION}_linux_amd64.tar.gz"
+        dir="$RUNNER_TEMP/oras-bin"
+        mkdir -p "$dir"
+        curl -fsSL -o "$dir/$tarball" \
+          "https://github.com/oras-project/oras/releases/download/v${ORAS_VERSION}/${tarball}"
+        echo "${ORAS_SHA256}  $dir/$tarball" | sha256sum -c -
+        tar -xzf "$dir/$tarball" -C "$dir" oras
+        echo "$dir" >> "$GITHUB_PATH"
+        "$dir/oras" version
