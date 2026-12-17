@@ -1,6 +1,6 @@
 # Terraform: AWS for Phase 4
 
-Two stacks, both in `us-east-2` (the only Region this AWS project can create Regional resources in), using the AWS CLI profile `Max`.
+Two stacks, both in `us-east-2` (the only Region this AWS project can create Regional resources in), using the AWS CLI profile `default`.
 
 | Stack | Creates | Lifetime | Cost |
 |---|---|---|---|
@@ -25,8 +25,8 @@ A 4-hour session is about $1. A cluster left running is about $5 a day and break
 ## Before the first run
 
 - Terraform 1.10 or newer, AWS CLI v2, kubectl and Helm on the PC.
-- Sign in: `aws login --profile Max`. If Terraform can't find those credentials, load them into the shell first:
-  `aws configure export-credentials --profile Max --format powershell | Invoke-Expression`
+- Sign in: `aws login --profile default`. If Terraform can't find those credentials, load them into the shell first:
+  `aws configure export-credentials --profile default --format powershell | Invoke-Expression`
 - The AWS project uses the new AWS experience. If it refuses to create the IAM OIDC provider or role, that is a project permission, not a Terraform bug: check AWS Settings, or tell Claude the exact error.
 
 ## 1. Bootstrap (once)
@@ -64,7 +64,7 @@ Delete everything that created an AWS load balancer first, and wait for the ALB 
 
 ```powershell
 kubectl delete ingress --all -A        # or delete the Argo CD Application first
-aws elbv2 describe-load-balancers --region us-east-2 --profile Max   # wait until it is gone
+aws elbv2 describe-load-balancers --region us-east-2 --profile default   # wait until it is gone
 terraform destroy
 ```
 

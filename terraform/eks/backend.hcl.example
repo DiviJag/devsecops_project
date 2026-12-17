@@ -1,4 +1,4 @@
 # Copy to backend.hcl (git-ignored) and fill in the bucket from:
 #   terraform -chdir=../bootstrap output -raw state_bucket
 bucket  = "devsecops-tfstate-<ACCOUNT_ID>-us-east-2"
-profile = "Max"
+profile = "default"

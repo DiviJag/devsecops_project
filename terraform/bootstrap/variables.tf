@@ -12,7 +12,7 @@ variable "region" {
 variable "aws_profile" {
   description = "AWS CLI profile to use locally. Set to null in CI, where credentials come from OIDC."
   type        = string
-  default     = "Max"
+  default     = "default"
 }
 
 variable "project" {

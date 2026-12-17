@@ -1,3 +1,3 @@
 # Copy to terraform.tfvars only if you need to change a default.
-# aws_profile                 = "Max"
+# aws_profile                 = "default"
 # create_github_oidc_provider = false # if the account already has the GitHub OIDC provider
